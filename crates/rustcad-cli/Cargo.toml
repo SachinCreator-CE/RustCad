@@ -1,0 +1,13 @@
+[package]
+name = "rustcad-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "rustcad"
+path = "src/main.rs"
+
+[dependencies]
+rustcad-core = { path = "../rustcad-core", features = ["png"] }
+serde_json = "1.0.154"
