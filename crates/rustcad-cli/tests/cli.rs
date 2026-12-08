@@ -170,3 +170,136 @@ fn write_back_scripts_and_piped_stdin() {
     assert!(o.status.success() && o.stdout.is_empty());
     assert!(d.join("piped.stl").exists(), "piped stdin ran before the outputs");
 }
+
+#[test]
+fn every_example_runs() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "rcad")).collect();
+    files.sort();
+    assert!(files.len() >= 5, "{} examples in {}", files.len(), dir.display());
+    let d = Dir::new("examples");
+    for f in &files {
+        let name = f.file_stem().unwrap().to_string_lossy().to_string();
+        // a checkout may turn line endings into CRLF: both must give the same drawing
+        let lf = std::fs::read_to_string(f).unwrap().replace("\r\n", "\n");
+        assert!(lf.contains("//") && lf.contains(" ="), "{name}: a tutorial explains its steps and names its parts");
+        std::fs::write(d.join(&format!("{name}.lf.rcad")), &lf).unwrap();
+        std::fs::write(d.join(&format!("{name}.crlf.rcad")), lf.replace('\n', "\r\n")).unwrap();
+
+        // as a script: every statement succeeds
+        let o = run(&["-f", &format!("{name}.lf.rcad")], &d.0);
+        let s = out(&o);
+        assert!(o.status.success() && !s.lines().any(|l| l.starts_with('!')), "{name}: {s}");
+
+        // as a drawing: it loads and exports
+        let outs = [format!("{name}.out.rcad"), format!("{name}.png"), format!("{name}.dxf"), format!("{name}.svg")];
+        let mut args = vec![format!("{name}.lf.rcad"), "-q".into(), "--size".into(), "200x150".into()];
+        for p in &outs {
+            args.extend(["-o".into(), p.clone()]);
+        }
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let o = run(&args, &d.0);
+        assert!(o.status.success() && o.stdout.is_empty(), "{name}: {}{}", out(&o), String::from_utf8_lossy(&o.stderr));
+        assert_eq!(png_size(&std::fs::read(d.join(&outs[1])).unwrap()), (200, 150), "{name}");
+        let o = run(&[&format!("{name}.crlf.rcad"), "-q", "-o", &format!("{name}.crlf.out.rcad")], &d.0);
+        assert!(o.status.success(), "{name} with CRLF: {}{}", out(&o), String::from_utf8_lossy(&o.stderr));
+        let a = std::fs::read(d.join(&outs[0])).unwrap();
+        assert_eq!(a, std::fs::read(d.join(&format!("{name}.crlf.out.rcad"))).unwrap(), "{name}: CRLF changed the drawing");
+        if lf.contains("CYL ") || lf.contains("EXT ") || lf.contains("BOX ") {
+            let o = run(&[&format!("{name}.lf.rcad"), "-q", "-o", &format!("{name}.stl")], &d.0);
+            assert!(o.status.success(), "{name}: {}", out(&o));
+        }
+    }
+}
+
+/// An entity as `LS` lists it: its points (x,y tokens), plain numbers and name.
+struct Part {
+    pts: Vec<(f64, f64)>,
+    nums: Vec<f64>,
+    name: String,
+}
+
+/// The entities `sel` picks in an example.
+fn example_parts(example: &str, sel: &str) -> Vec<Part> {
+    let f = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples").join(example);
+    let o = Command::new(BIN).arg(&f).args(["-e", &format!("LS {sel}")]).stdin(Stdio::null()).output().unwrap();
+    assert!(o.status.success(), "{example}: {}", String::from_utf8_lossy(&o.stderr));
+    out(&o)
+        .lines()
+        .map(|l| {
+            let t: Vec<&str> = l.split_whitespace().collect();
+            let pts = t.iter().filter_map(|w| w.split_once(',')).map(|(x, y)| (x.parse().unwrap(), y.parse().unwrap())).collect();
+            let nums = t[2..].iter().filter_map(|w| w.parse().ok()).collect();
+            let name = t.iter().find_map(|w| w.strip_prefix('=')).unwrap_or("").to_string();
+            Part { pts, nums, name }
+        })
+        .collect()
+}
+
+#[test]
+fn examples_draw_what_their_comments_say() {
+    let near = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).hypot(a.1 - b.1) < 1e-6;
+    // sheetmetal: the fold line runs from one relief hole's centre to the other's
+    let fold = &example_parts("sheetmetal.rcad", "#fold")[0].pts;
+    let reliefs: Vec<(f64, f64)> = example_parts("sheetmetal.rcad", "#relief*").iter().map(|p| p.pts[0]).collect();
+    assert!(near(fold[0], reliefs[0]) && near(fold[1], reliefs[1]), "fold {fold:?}, reliefs {reliefs:?}");
+    // and "the tab width" measures the tab's end edge, both ends on the outline
+    let tab = &example_parts("sheetmetal.rcad", "#tab")[0].pts;
+    let blank = &example_parts("sheetmetal.rcad", "#blank")[0].pts;
+    assert!(tab.iter().all(|p| blank.iter().any(|q| near(*p, *q))) && tab[0].0 == tab[1].0, "tab {tab:?}");
+    let reach = blank.iter().map(|p| p.0).fold(f64::MIN, f64::max);
+    assert_eq!(tab[0].0, reach, "the dimension sits on the tab's end");
+
+    // floorplan: each door is an open leaf from the swing's centre to one end
+    // of its quarter arc, and the arc's other end lies on the wall the leaf
+    // stands square to
+    for i in 1..=2 {
+        let leaf = &example_parts("floorplan.rcad", &format!("#door.{i}"))[0].pts;
+        let arc = &example_parts("floorplan.rcad", &format!("#swing.{i}"))[0];
+        let (c, r, a0, a1) = (arc.pts[0], arc.nums[0], arc.nums[1].to_radians(), arc.nums[2].to_radians());
+        let at = |a: f64| (c.0 + r * a.cos(), c.1 + r * a.sin());
+        assert!(near(leaf[0], c), "door {i}: the leaf starts at the hinge {leaf:?}");
+        let (open, shut) = if near(leaf[1], at(a0)) { (at(a0), at(a1)) } else { (at(a1), at(a0)) };
+        assert!(near(leaf[1], open), "door {i}: the leaf ends where the swing starts {leaf:?} {:?}", arc.nums);
+        let (lx, ly) = (open.0 - c.0, open.1 - c.1);
+        let (sx, sy) = (shut.0 - c.0, shut.1 - c.1);
+        assert!((lx * sx + ly * sy).abs() < 1e-6, "door {i}: a quarter swing back to the wall");
+    }
+    // the chairs carry names a reader would guess, never a doubled suffix
+    for Part { name, .. } in example_parts("floorplan.rcad", "#chair*") {
+        let tail: Vec<&str> = name.split('.').skip(1).collect();
+        assert!(tail.iter().filter(|t| t.parse::<u32>().is_ok()).count() <= 1, "{name}");
+    }
+}
+
+#[test]
+fn scripts_read_like_drawings_whatever_the_editor_saved() {
+    // Windows editors save scripts with a byte order mark, CRLF line ends,
+    // or in Windows-1252: -f, -f -, piped stdin and repl read them as FILE does
+    let d = Dir::new("encodings");
+    let script = b"\xEF\xBB\xBFC 0,0 5 =c\r\nT 0,0 2 \"90\xB0\"\r\nLS\r\n";
+    let utf8 = "\u{FEFF}C 0,0 5 =c\r\nT 0,0 2 \"90°\"\r\nLS\r\n";
+    let want = "#1 C 0,0 5 =c\n#2 T 0,0 2 \"90°\"\n";
+    for (name, bytes) in [("cp1252.txt", &script[..]), ("bom.txt", utf8.as_bytes())] {
+        std::fs::write(d.join(name), bytes).unwrap();
+        let o = run(&["-f", name], &d.0);
+        assert!(o.status.success() && out(&o).ends_with(want), "-f {name}: {}{}", out(&o), String::from_utf8_lossy(&o.stderr));
+        for args in [&["-f", "-"][..], &[], &["repl"]] {
+            let mut c = Command::new(BIN).args(args).current_dir(&d.0).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+            c.stdin.take().unwrap().write_all(bytes).unwrap();
+            let o = c.wait_with_output().unwrap();
+            assert!(o.status.success() && out(&o).ends_with(want), "{args:?} < {name}: {}{}", out(&o), String::from_utf8_lossy(&o.stderr));
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn repl_reports_input_it_cannot_read() {
+    // a folder as standard input opens but can't be read: an error, not a
+    // quiet end of the session that looks like success
+    let d = Dir::new("repl-unreadable");
+    let o = Command::new(BIN).arg("repl").current_dir(&d.0).stdin(std::fs::File::open(&d.0).unwrap()).output().unwrap();
+    let e = String::from_utf8_lossy(&o.stderr);
+    assert!(!o.status.success() && e.contains("standard input"), "{:?} {e}", o.status);
+}

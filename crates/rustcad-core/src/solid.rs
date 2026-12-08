@@ -143,7 +143,7 @@ const MAX_DEPTH: usize = 400;
 /// without recursion and evaluated as balanced trees, so they may be long.
 pub const MAX_TERMS: usize = 10_000;
 /// Booleans treat points closer than this times the model's size (its
-/// largest coordinate, at least 1) as lying on a plane.
+/// largest side, at least 1; see `Solid::eps`) as lying on a plane.
 const EPS_REL: f64 = 1e-10;
 /// Vertices closer than this many times that weld in the final mesh: cuts
 /// made by planes that only nearly pass through a vertex land a few eps
@@ -357,8 +357,11 @@ impl Solid {
         if !self.valid_at(0, 0.0) {
             return false;
         }
-        let scale = self.scale();
-        scale.is_finite() && scale < MAX_COORD && self.valid_at(0, MIN_FEATURE * scale)
+        let bb = self.bounds(None, true);
+        let far = bb_scale(&bb);
+        let size = bb.size();
+        let min = MIN_FEATURE * size.x.max(size.y).max(size.z).max(1.0).min(far);
+        far < MAX_COORD && self.valid_at(0, min.max(WELD * 64.0 * f64::EPSILON * far))
     }
 
     /// Why the solid is too big a tree to keep, if it is: a chain with more
@@ -394,7 +397,9 @@ impl Solid {
             Solid::Box { a, b } => a.finite() && b.finite() && len((a.x - b.x).abs()) && len((a.y - b.y).abs()) && len((a.z - b.z).abs()),
             Solid::Cyl { c, r, h, n } => c.finite() && len(*r) && len(*h) && (3..=1024).contains(n),
             Solid::Sph { c, r, n } => c.finite() && len(*r) && (4..=512).contains(n),
-            Solid::Ext { loops, z0, h } => loops_valid(loops) && z0.is_finite() && z0.abs() < 1e15 && len(*h),
+            // The first pass checks the profile. Only the height depends on the
+            // minimum feature size in the second pass.
+            Solid::Ext { loops, z0, h } => z0.is_finite() && z0.abs() < 1e15 && len(*h) && (min > 0.0 || loops_valid(loops)),
             Solid::Bool { .. } => {
                 let (first, rest) = self.spine();
                 first.valid_at(depth + 1, min) && rest.iter().all(|(_, b)| b.valid_at(depth + 1, min))
@@ -412,18 +417,6 @@ impl Solid {
 
     pub fn bbox3(&self) -> B3 {
         self.bounds(None, false)
-    }
-
-    /// Size booleans and validity work at: the largest coordinate, at least
-    /// one, of every part, subtracted and intersected tools in full, since
-    /// their faces take part in the cuts.
-    fn scale(&self) -> f64 {
-        let bb = self.bounds(None, true);
-        if bb.is_empty() {
-            1.0
-        } else {
-            bb_scale(&bb)
-        }
     }
 
     /// Bounding box after the matrix `m`, if any. Discs and balls bound
@@ -669,8 +662,84 @@ impl Solid {
     /// The tolerance is relative to every part's size, tools included, as
     /// their faces' planes are only that exact.
     pub fn mesh(&self) -> Mesh {
-        let eps = EPS_REL * self.scale();
-        Mesh { tris: triangulate(&self.polys(eps), WELD * eps) }
+        if let Ok(mut kept) = KEPT.lock() {
+            if kept.as_ref().is_some_and(|(s, _)| s.same(self)) {
+                return kept.take().map(|(_, m)| m).unwrap_or_else(|| self.make_mesh());
+            }
+        }
+        self.make_mesh()
+    }
+
+    fn make_mesh(&self) -> Mesh {
+        let eps = self.eps();
+        Mesh { tris: triangulate(&self.polys(eps), self.weld(eps)) }
+    }
+
+    /// `f` of this solid's mesh. The mesh is then kept for the next
+    /// [`Solid::mesh`] of this same solid, so a command that checks its
+    /// result before storing it doesn't mesh it twice. Only one mesh is kept,
+    /// until it is taken or [`forget_kept_mesh`] (at the end of each run).
+    pub fn with_mesh<R>(&self, f: impl FnOnce(&Mesh) -> R) -> R {
+        let m = self.mesh();
+        let r = f(&m);
+        if let Ok(mut kept) = KEPT.lock() {
+            *kept = Some((self.clone(), m));
+        }
+        r
+    }
+
+    /// Equal down to the bits of every number (`==` takes 0 and -0 as one,
+    /// but their meshes can differ in the sign of a zero).
+    fn same(&self, o: &Solid) -> bool {
+        let f = |a: f64, b: f64| a.to_bits() == b.to_bits();
+        let p = |a: V3, b: V3| f(a.x, b.x) && f(a.y, b.y) && f(a.z, b.z);
+        match (self, o) {
+            (Solid::Box { a, b }, Solid::Box { a: a2, b: b2 }) => p(*a, *a2) && p(*b, *b2),
+            (Solid::Cyl { c, r, h, n }, Solid::Cyl { c: c2, r: r2, h: h2, n: n2 }) => p(*c, *c2) && f(*r, *r2) && f(*h, *h2) && n == n2,
+            (Solid::Sph { c, r, n }, Solid::Sph { c: c2, r: r2, n: n2 }) => p(*c, *c2) && f(*r, *r2) && n == n2,
+            (Solid::Ext { loops, z0, h }, Solid::Ext { loops: l2, z0: z2, h: h2 }) => {
+                f(*z0, *z2)
+                    && f(*h, *h2)
+                    && loops.len() == l2.len()
+                    && loops.iter().zip(l2).all(|(a, b)| a.len() == b.len() && a.iter().zip(b).all(|(u, v)| f(u.x, v.x) && f(u.y, v.y)))
+            }
+            (Solid::Bool { .. }, Solid::Bool { .. }) => {
+                let ((f1, r1), (f2, r2)) = (self.spine(), o.spine());
+                r1.len() == r2.len() && f1.same(f2) && r1.iter().zip(&r2).all(|((p, x), (q, y))| p == q && x.same(y))
+            }
+            (Solid::Xf { m, s }, Solid::Xf { m: m2, s: s2 }) => m.iter().zip(m2).all(|(a, b)| f(*a, *b)) && s.same(s2),
+            _ => false,
+        }
+    }
+
+    /// How close vertices weld in the mesh. Faces of one primitive, turned
+    /// or not, share exact corners and need only roundoff welding, unlike
+    /// faces split by boolean planes; welding those by `WELD` eps would shut
+    /// a narrow part of a long profile.
+    fn weld(&self, eps: f64) -> f64 {
+        if self.has_bool() {
+            WELD * eps
+        } else {
+            64.0 * f64::EPSILON * bb_scale(&self.bbox3())
+        }
+    }
+
+    fn has_bool(&self) -> bool {
+        let mut s = self;
+        while let Solid::Xf { s: inner, .. } = s {
+            s = inner;
+        }
+        matches!(s, Solid::Bool { .. })
+    }
+
+    /// Tolerance of the booleans, from the model's box, tools included.
+    fn eps(&self) -> f64 {
+        let bb = self.bounds(None, true);
+        if bb.is_empty() {
+            return EPS_REL;
+        }
+        let s = bb.size();
+        tolerance(s.x.max(s.y).max(s.z), bb_scale(&bb))
     }
 
     fn polys(&self, eps: f64) -> Vec<Pg> {
@@ -739,7 +808,7 @@ impl Solid {
                     let j = i + rest[i..].iter().take_while(|(o, _)| *o == op).count();
                     let parts: Vec<Vec<Pg>> = rest[i..j].iter().map(|(_, b)| b.polys(eps)).collect();
                     acc = match op {
-                        Op::Sub => bool_polys(Op::Sub, acc, balanced(Op::Union, parts, eps), eps),
+                        Op::Sub => csg(Op::Sub, acc, balanced(Op::Union, parts, eps), eps),
                         _ => balanced(op, std::iter::once(acc).chain(parts).collect(), eps),
                     };
                     i = j;
@@ -765,6 +834,16 @@ impl Solid {
 
 fn bb_scale(bb: &B3) -> f64 {
     [bb.min.x, bb.min.y, bb.min.z, bb.max.x, bb.max.y, bb.max.z].iter().fold(1.0f64, |m, v| m.max(v.abs()))
+}
+
+/// EPS_REL of a model's size (its largest side, at least 1), but no finer
+/// than the spacing of f64 values at its largest coordinate `far` allows
+/// (64 times the rounding of a number that big) and no coarser than EPS_REL
+/// of `far`. So a part far from the origin is cut and joined as finely as
+/// the same part at the origin, as far as the numbers carry.
+fn tolerance(size: f64, far: f64) -> f64 {
+    let far = far.max(1.0);
+    (EPS_REL * size.max(1.0).min(far)).max(64.0 * f64::EPSILON * far)
 }
 
 /// Closed even-odd profile extruded from z0 by h, as outward-facing polygons.
@@ -803,14 +882,14 @@ fn profile(loops: &[Vec<V2>]) -> (Vec<[V2; 4]>, Vec<(V2, V2)>) {
     let mut segs = profile_segs(loops);
     // heights a hair apart become one, so every band has real height and an
     // edge rising by a rounding error counts as horizontal
-    let scale = segs.iter().fold(1.0f64, |m, (a, _)| m.max(a.x.abs()).max(a.y.abs()));
+    let snap_tol = 0.1 * profile_tol(&segs);
     let mut ys: Vec<f64> = segs.iter().flat_map(|(a, b)| [a.y, b.y]).collect();
     ys.sort_by(f64::total_cmp);
     ys.dedup();
     let mut snap: Vec<f64> = Vec::with_capacity(ys.len());
     for (i, &y) in ys.iter().enumerate() {
         let start = if i == 0 { y } else { snap[i - 1] };
-        snap.push(if y - start <= 1e-11 * scale { start } else { y });
+        snap.push(if y - start <= snap_tol { start } else { y });
     }
     let snapped = |y: f64| snap[ys.partition_point(|v| *v < y)];
     for s in &mut segs {
@@ -890,12 +969,25 @@ fn profile(loops: &[Vec<V2>]) -> (Vec<[V2; 4]>, Vec<(V2, V2)>) {
     (caps, walls)
 }
 
+/// Points of a profile closer than this count as one (see `tolerance`).
+fn profile_tol(segs: &[(V2, V2)]) -> f64 {
+    let (mut lo, mut hi) = (v2(f64::INFINITY, f64::INFINITY), v2(f64::NEG_INFINITY, f64::NEG_INFINITY));
+    for p in segs.iter().flat_map(|(a, b)| [a, b]) {
+        lo = v2(lo.x.min(p.x), lo.y.min(p.y));
+        hi = v2(hi.x.max(p.x), hi.y.max(p.y));
+    }
+    if segs.is_empty() {
+        return EPS_REL;
+    }
+    let far = [lo.x, lo.y, hi.x, hi.y].iter().fold(1.0f64, |m, v| m.max(v.abs()));
+    tolerance((hi.x - lo.x).max(hi.y - lo.y), far)
+}
+
 /// All loop edges, cut at every point where two of them cross or touch;
 /// pieces that occur an even number of times are dropped.
 fn profile_segs(loops: &[Vec<V2>]) -> Vec<(V2, V2)> {
     let segs: Vec<(V2, V2)> = loops.iter().flat_map(|l| poly_segs(l, true)).collect();
-    let scale = segs.iter().fold(1.0f64, |m, (a, _)| m.max(a.x.abs()).max(a.y.abs()));
-    let tol = 1e-10 * scale;
+    let tol = profile_tol(&segs);
     let n = segs.len();
     let minx = |i: usize| segs[i].0.x.min(segs[i].1.x);
     let mut order: Vec<usize> = (0..n).collect();
@@ -981,20 +1073,39 @@ fn profile_segs(loops: &[Vec<V2>]) -> Vec<(V2, V2)> {
 
 // ------------------------------------------------------------- triangles
 
+/// The mesh [`Solid::with_mesh`] made last, with the solid it is of.
+static KEPT: std::sync::Mutex<Option<(Solid, Mesh)>> = std::sync::Mutex::new(None);
+
+#[cfg(test)]
+pub(crate) fn kept_mesh_is_of(s: &Solid) -> bool {
+    KEPT.lock().is_ok_and(|kept| kept.as_ref().is_some_and(|(k, _)| k.same(s)))
+}
+
+/// Drop the mesh [`Solid::with_mesh`] kept, if any.
+pub fn forget_kept_mesh() {
+    let old = KEPT.lock().ok().and_then(|mut kept| kept.take());
+    drop(old);
+}
+
 pub struct Mesh {
     pub tris: Vec<[V3; 3]>,
 }
 
 impl Mesh {
-    /// Enclosed volume, summed about the mesh's centre so that models far
-    /// from the origin do not lose it to rounding.
+    /// Integrate flux along the shortest box axis. Its small lever arm avoids
+    /// subtracting large tetrahedron volumes for a long, thin extrusion.
     pub fn volume(&self) -> f64 {
         let bb = self.bbox();
         if bb.is_empty() {
             return 0.0;
         }
-        let o = (bb.min + bb.max) * 0.5;
-        self.tris.iter().map(|t| (t[0] - o).dot((t[1] - o).cross(t[2] - o))).sum::<f64>() / 6.0
+        let s = bb.size();
+        let height: fn(V3) -> f64 = if s.z <= s.x && s.z <= s.y { |p| p.z } else if s.x <= s.y { |p| p.x } else { |p| p.y };
+        let base = height(bb.min);
+        self.tris.iter().map(|&[a, b, c]| {
+            let sum = (height(a) - base) + (height(b) - base) + (height(c) - base);
+            sum * height((b - a).cross(c - a))
+        }).sum::<f64>() / 6.0
     }
     pub fn area(&self) -> f64 {
         self.tris.iter().map(|t| (t[1] - t[0]).cross(t[2] - t[0]).len()).sum::<f64>() / 2.0
@@ -1331,13 +1442,16 @@ const WHOLE: u128 = 1 << 127;
 
 impl Pg {
     /// Polygon with its plane from Newell's method; None if degenerate.
+    /// Taken about the first point, so a polygon far from the origin gets
+    /// as exact a normal as the same polygon near it.
     fn new(v: Vec<V3>) -> Option<Pg> {
         if v.len() < 3 {
             return None;
         }
+        let o = v[0];
         let mut n = V3::default();
         for i in 0..v.len() {
-            let (a, b) = (v[i], v[(i + 1) % v.len()]);
+            let (a, b) = (v[i] - o, v[(i + 1) % v.len()] - o);
             n = n + v3((a.y - b.y) * (a.z + b.z), (a.z - b.z) * (a.x + b.x), (a.x - b.x) * (a.y + b.y));
         }
         if n.len() < 1e-24 {
@@ -1782,18 +1896,6 @@ impl<'a> Classifier<'a> {
     }
 }
 
-/// Boolean of two closed surfaces; parts whose boxes do not meet skip the cut.
-fn bool_polys(op: Op, a: Vec<Pg>, b: Vec<Pg>, eps: f64) -> Vec<Pg> {
-    if !polys_box(&a).overlaps(&polys_box(&b)) {
-        return match op {
-            Op::Union => a.into_iter().chain(b).collect(),
-            Op::Sub => a,
-            Op::Inter => Vec::new(),
-        };
-    }
-    csg(op, a, b, eps)
-}
-
 /// Union or intersection of many closed surfaces, combined in pairs of
 /// neighbours, then pairs of those, and so on.
 fn balanced(op: Op, mut parts: Vec<Vec<Pg>>, eps: f64) -> Vec<Pg> {
@@ -1802,7 +1904,7 @@ fn balanced(op: Op, mut parts: Vec<Vec<Pg>>, eps: f64) -> Vec<Pg> {
         let mut it = parts.into_iter();
         while let Some(a) = it.next() {
             next.push(match it.next() {
-                Some(b) => bool_polys(op, a, b, eps),
+                Some(b) => csg(op, a, b, eps),
                 None => a,
             });
         }
@@ -1822,6 +1924,9 @@ fn rep_point(ps: &[Pg]) -> V3 {
 /// the cell, becomes a BSP tree that classifies the other's polygons (a tree
 /// of a surface cut to a box classifies points in that box correctly). A
 /// cell one surface does not reach lies wholly inside or outside it.
+/// Parts whose boxes stay more than eps apart skip the cut; parts that only
+/// nearly touch go through it, so the faces they share are removed rather
+/// than kept as a double wall.
 fn csg(op: Op, a: Vec<Pg>, b: Vec<Pg>, eps: f64) -> Vec<Pg> {
     let (ba, bb) = (polys_box(&a), polys_box(&b));
     let lo = v3(ba.min.x.max(bb.min.x), ba.min.y.max(bb.min.y), ba.min.z.max(bb.min.z));
@@ -2121,61 +2226,114 @@ fn cells(op: Op, a: Vec<Pg>, b: Vec<Pg>, cell: B3, eps: f64, ka: &Classifier, kb
 
 // ------------------------------------------------------------- clean-up
 
+/// A quick hash for keys made of a few integers (grid cells, vertex ids,
+/// coordinate bits). The standard one resists keys chosen to collide, which
+/// geometry does not need, and is several times slower, worst of all in
+/// debug builds.
+#[derive(Default)]
+struct QuickHash(u64);
+
+impl std::hash::Hasher for QuickHash {
+    fn finish(&self) -> u64 {
+        self.0.rotate_left(26)
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for c in bytes.chunks(8) {
+            let mut b = [0u8; 8];
+            b[..c.len()].copy_from_slice(c);
+            self.write_u64(u64::from_le_bytes(b));
+        }
+    }
+    fn write_u64(&mut self, v: u64) {
+        self.0 = (self.0.rotate_left(26) ^ v).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+    fn write_u32(&mut self, v: u32) {
+        self.write_u64(u64::from(v));
+    }
+    fn write_usize(&mut self, v: usize) {
+        self.write_u64(v as u64);
+    }
+}
+
+type QuickMap<K, V> = std::collections::HashMap<K, V, std::hash::BuildHasherDefault<QuickHash>>;
+
 /// Final triangles: weld vertices closer than `tol`, put every vertex that
 /// lies on a polygon edge into that edge (no T-junctions, so the surface is
 /// closed edge to edge), then split each convex polygon into triangles
 /// without zero-area slivers.
 fn triangulate(polys: &[Pg], tol: f64) -> Vec<[V3; 3]> {
-    use std::collections::HashMap;
+    triangulate_by(polys, tol, true)
+}
+
+/// Vertices of `polys`, those closer than `tol` welded, and each polygon as
+/// vertex ids without repeats; polygons left with fewer than three are
+/// dropped. A new point joins the first vertex within tol found in the 27
+/// tol-sized cells around its own, taken in order of their offset and then
+/// by id. Those vertices are looked up in cells `WIDE` times bigger, so most
+/// points look in one cell rather than 27.
+fn weld_vertices(polys: &[Pg], tol: f64) -> (Vec<V3>, Vec<Vec<u32>>) {
+    const WIDE: f64 = 32.0;
+    let bits = |p: V3| ((p.x + 0.0).to_bits(), (p.y + 0.0).to_bits(), (p.z + 0.0).to_bits());
+    let cell = |p: V3, size: f64| ((p.x / size).floor() as i64, (p.y / size).floor() as i64, (p.z / size).floor() as i64);
+    let t2 = v3(2.0 * tol, 2.0 * tol, 2.0 * tol);
     let mut verts: Vec<V3> = Vec::new();
     let mut faces: Vec<Vec<u32>> = Vec::with_capacity(polys.len());
-    {
-        let bits = |p: V3| [(p.x + 0.0).to_bits(), (p.y + 0.0).to_bits(), (p.z + 0.0).to_bits()];
-        let cell = |p: V3| [(p.x / tol).floor() as i64, (p.y / tol).floor() as i64, (p.z / tol).floor() as i64];
-        let mut exact: HashMap<[u64; 3], u32> = HashMap::new();
-        let mut grid: HashMap<[i64; 3], Vec<u32>> = HashMap::new();
-        for p in polys {
-            let mut f: Vec<u32> = Vec::with_capacity(p.v.len());
-            for &q in &p.v {
-                let id = match exact.get(&bits(q)) {
-                    Some(&i) => i,
-                    None => {
-                        let k = cell(q);
-                        let mut found = None;
-                        'find: for dx in -1..=1 {
-                            for dy in -1..=1 {
-                                for dz in -1..=1 {
-                                    for &i in grid.get(&[k[0] + dx, k[1] + dy, k[2] + dz]).map(|v| v.as_slice()).unwrap_or(&[]) {
-                                        if (verts[i as usize] - q).len() <= tol {
-                                            found = Some(i);
-                                            break 'find;
-                                        }
+    let mut exact: QuickMap<(u64, u64, u64), u32> = QuickMap::default();
+    let mut grid: QuickMap<(i64, i64, i64), Vec<u32>> = QuickMap::default();
+    for p in polys {
+        let mut f: Vec<u32> = Vec::with_capacity(p.v.len());
+        for &q in &p.v {
+            let id = match exact.get(&bits(q)) {
+                Some(&i) => i,
+                None => {
+                    let k = cell(q, tol);
+                    let (lo, hi) = (cell(q - t2, WIDE * tol), cell(q + t2, WIDE * tol));
+                    let mut best: Option<((i64, i64, i64), u32)> = None;
+                    for x in lo.0..=hi.0 {
+                        for y in lo.1..=hi.1 {
+                            for z in lo.2..=hi.2 {
+                                for &i in grid.get(&(x, y, z)).map_or(&[][..], |v| v.as_slice()) {
+                                    let v = verts[i as usize];
+                                    let c = cell(v, tol);
+                                    let d = (c.0 - k.0, c.1 - k.1, c.2 - k.2);
+                                    if d.0.abs() <= 1 && d.1.abs() <= 1 && d.2.abs() <= 1 && (v - q).len() <= tol && best.is_none_or(|b| (d, i) < b) {
+                                        best = Some((d, i));
                                     }
                                 }
                             }
                         }
-                        let i = found.unwrap_or_else(|| {
+                    }
+                    let i = match best {
+                        Some((_, i)) => i,
+                        None => {
                             verts.push(q);
                             let i = (verts.len() - 1) as u32;
-                            grid.entry(k).or_default().push(i);
+                            grid.entry(cell(q, WIDE * tol)).or_default().push(i);
                             i
-                        });
-                        exact.insert(bits(q), i);
-                        i
-                    }
-                };
-                if f.last() != Some(&id) {
-                    f.push(id);
+                        }
+                    };
+                    exact.insert(bits(q), i);
+                    i
                 }
-            }
-            while f.len() > 1 && f[0] == f[f.len() - 1] {
-                f.pop();
-            }
-            if f.len() >= 3 {
-                faces.push(f);
+            };
+            if f.last() != Some(&id) {
+                f.push(id);
             }
         }
+        while f.len() > 1 && f[0] == f[f.len() - 1] {
+            f.pop();
+        }
+        if f.len() >= 3 {
+            faces.push(f);
+        }
     }
+    (verts, faces)
+}
+
+/// `triangulate`, searching long edges by slabs or not: the result is the
+/// same either way, only the time differs.
+fn triangulate_by(polys: &[Pg], tol: f64, slabs_ok: bool) -> Vec<[V3; 3]> {
+    let (verts, mut faces) = weld_vertices(polys, tol);
     if verts.is_empty() {
         return Vec::new();
     }
@@ -2186,21 +2344,38 @@ fn triangulate(polys: &[Pg], tol: f64) -> Vec<[V3; 3]> {
     }
     let s = bb.size();
     let h = ((s.x.max(tol) * s.y.max(tol) * s.z.max(tol)) / verts.len() as f64).cbrt().max(8.0 * tol);
-    let key = |p: V3| [((p.x - bb.min.x) / h).floor() as i64, ((p.y - bb.min.y) / h).floor() as i64, ((p.z - bb.min.z) / h).floor() as i64];
+    let key = |p: V3| (((p.x - bb.min.x) / h).floor() as i64, ((p.y - bb.min.y) / h).floor() as i64, ((p.z - bb.min.z) / h).floor() as i64);
     let t3 = v3(tol, tol, tol);
-    let mut grid: HashMap<[i64; 3], Vec<u32>> = HashMap::new();
+    let mut grid: QuickMap<(i64, i64, i64), Vec<u32>> = QuickMap::default();
     for (i, v) in verts.iter().enumerate() {
         let (lo, hi) = (key(*v - t3), key(*v + t3));
-        for x in lo[0]..=hi[0] {
-            for y in lo[1]..=hi[1] {
-                for z in lo[2]..=hi[2] {
-                    grid.entry([x, y, z]).or_default().push(i as u32);
+        for x in lo.0..=hi.0 {
+            for y in lo.1..=hi.1 {
+                for z in lo.2..=hi.2 {
+                    grid.entry((x, y, z)).or_default().push(i as u32);
                 }
             }
         }
     }
-    let mut on_edge: HashMap<(u32, u32), Vec<u32>> = HashMap::new();
+    // Thin or flat parts can put thousands of vertices in one grid cell.
+    // Crowded cells keep them ordered along each axis, and an edge looks
+    // only in the narrowest interval its own extent picks out.
+    let coord = |v: V3, axis: usize| [v.x, v.y, v.z][axis];
+    let mut crowded: QuickMap<(i64, i64, i64), [Vec<u32>; 3]> = QuickMap::default();
+    for (cell, ids) in &grid {
+        if ids.len() >= 64 {
+            crowded.insert(*cell, [0, 1, 2].map(|axis| {
+                let mut sorted = ids.clone();
+                sorted.sort_unstable_by(|&i, &j| coord(verts[i as usize], axis).total_cmp(&coord(verts[j as usize], axis)));
+                sorted
+            }));
+        }
+    }
+    let mut on_edge: QuickMap<(u32, u32), Vec<u32>> = QuickMap::default();
     let mut found: Vec<(f64, u32)> = Vec::new();
+    // Vertex ids ordered along each axis, made when a long edge first needs
+    // them: such an edge can cross many cells yet pass few vertices.
+    let mut slabs: Option<[Vec<(f64, u32)>; 3]> = None;
     for f in &mut faces {
         let mut g = Vec::with_capacity(f.len() + 4);
         for k in 0..f.len() {
@@ -2213,27 +2388,82 @@ fn triangulate(polys: &[Pg], tol: f64) -> Vec<[V3; 3]> {
                 let l2 = d.dot(d);
                 let steps = ((l2.sqrt() / h).ceil() as usize).clamp(1, 1 << 16);
                 found.clear();
-                for st in 0..steps {
-                    let (p, q) = (a + d * (st as f64 / steps as f64), a + d * ((st + 1) as f64 / steps as f64));
-                    let (k0, k1) = (key(v3(p.x.min(q.x), p.y.min(q.y), p.z.min(q.z)) - t3), key(v3(p.x.max(q.x), p.y.max(q.y), p.z.max(q.z)) + t3));
-                    for x in k0[0]..=k1[0] {
-                        for y in k0[1]..=k1[1] {
-                            for z in k0[2]..=k1[2] {
-                                for &c in grid.get(&[x, y, z]).map(|v| v.as_slice()).unwrap_or(&[]) {
-                                    if c == lo || c == hi {
-                                        continue;
+                let mut test = |c: u32| {
+                    if c == lo || c == hi {
+                        return;
+                    }
+                    let pc = verts[c as usize];
+                    let t = (pc - a).dot(d) / l2;
+                    if t > 0.0 && t < 1.0 && (a + d * t - pc).len() <= tol {
+                        found.push((t, c));
+                    }
+                };
+                // Every vertex on the edge lies within tol of its box on
+                // each axis, so the thinnest slab of vertices holds them all.
+                let mut slab: &[(f64, u32)] = &[];
+                if slabs_ok && steps >= 4 {
+                    let sorted = slabs.get_or_insert_with(|| {
+                        [0, 1, 2].map(|axis| {
+                            let mut ids: Vec<(f64, u32)> = verts.iter().enumerate().map(|(i, v)| (coord(*v, axis), i as u32)).collect();
+                            ids.sort_unstable_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
+                            ids
+                        })
+                    });
+                    // the axis the edge spans least first: its slab is
+                    // usually thin enough to stop there
+                    let mut axes = [0, 1, 2];
+                    axes.sort_by(|&i, &j| coord(d, i).abs().total_cmp(&coord(d, j).abs()));
+                    let mut best: Option<&[(f64, u32)]> = None;
+                    for axis in axes {
+                        let ids = &sorted[axis];
+                        let (u, v) = (coord(a, axis), coord(b, axis));
+                        let (lower, upper) = (u.min(v) - 2.0 * tol, u.max(v) + 2.0 * tol);
+                        let start = ids.partition_point(|x| x.0 < lower);
+                        let end = ids.partition_point(|x| x.0 <= upper);
+                        if best.is_none_or(|s| end - start < s.len()) {
+                            best = Some(&ids[start..end]);
+                        }
+                        if end - start <= 16 {
+                            break;
+                        }
+                    }
+                    slab = best.unwrap_or(&[]);
+                }
+                if slabs_ok && steps >= 4 && slab.len() < 8 * steps {
+                    for &(_, c) in slab {
+                        test(c);
+                    }
+                } else {
+                    for st in 0..steps {
+                        let (p, q) = (a + d * (st as f64 / steps as f64), a + d * ((st + 1) as f64 / steps as f64));
+                        let (k0, k1) = (key(v3(p.x.min(q.x), p.y.min(q.y), p.z.min(q.z)) - t3), key(v3(p.x.max(q.x), p.y.max(q.y), p.z.max(q.z)) + t3));
+                        for x in k0.0..=k1.0 {
+                            for y in k0.1..=k1.1 {
+                                for z in k0.2..=k1.2 {
+                                    let cell = (x, y, z);
+                                    let Some(ids) = grid.get(&cell) else { continue };
+                                    let mut candidates = ids.as_slice();
+                                    for (axis, ids) in crowded.get(&cell).into_iter().flatten().enumerate() {
+                                        let (u, v) = (coord(a, axis), coord(b, axis));
+                                        let lower = u.min(v) - 2.0 * tol;
+                                        let upper = u.max(v) + 2.0 * tol;
+                                        let lo = ids.partition_point(|&i| coord(verts[i as usize], axis) < lower);
+                                        let hi = ids.partition_point(|&i| coord(verts[i as usize], axis) <= upper);
+                                        if hi - lo < candidates.len() {
+                                            candidates = &ids[lo..hi];
+                                        }
                                     }
-                                    let pc = verts[c as usize];
-                                    let t = (pc - a).dot(d) / l2;
-                                    if t > 0.0 && t < 1.0 && (a + d * t - pc).len() <= tol {
-                                        found.push((t, c));
+                                    for &c in candidates {
+                                        test(c);
                                     }
                                 }
                             }
                         }
                     }
                 }
-                found.sort_by(|x, y| x.0.total_cmp(&y.0));
+                // ordered along the edge, equal positions by id, whichever
+                // search found them
+                found.sort_unstable_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
                 found.dedup_by_key(|x| x.1);
                 found.iter().map(|x| x.1).collect()
             });
@@ -2298,6 +2528,27 @@ mod tests {
     }
 
     #[test]
+    fn a_kept_mesh_goes_only_to_the_same_solid() {
+        let bits = |m: &Mesh| m.tris.iter().flat_map(|t| t.iter().flat_map(|v| [v.x.to_bits(), v.y.to_bits(), v.z.to_bits()])).collect::<Vec<_>>();
+        let a = p("box(0,0,0 2,2,2) - cyl(1,1,-1 0.5 4 24) + sph(3,1,1 1 24)");
+        let want = bits(&a.make_mesh());
+        assert!(a.with_mesh(|m| m.volume()) > 0.0);
+        // handed on once, as it would have been made
+        assert_eq!(bits(&a.clone().mesh()), want);
+        assert_eq!(bits(&a.mesh()), want);
+        // 0 and -0 are == but not the same solid: the zero's sign can show
+        let (z, n) = (p("box(0,0,0 1,1,1)"), p("box(-0,0,0 1,1,1)"));
+        assert!(z == n && !z.same(&n));
+        z.with_mesh(|_| ());
+        assert_eq!(bits(&n.mesh()), bits(&n.make_mesh()));
+        // a different solid meshes itself and leaves the kept mesh alone
+        let b = p("box(0,0,0 1,1,3)");
+        b.with_mesh(|_| ());
+        assert_eq!(bits(&a.mesh()), want);
+        assert_eq!(bits(&b.mesh()), bits(&b.make_mesh()));
+    }
+
+    #[test]
     fn primitives_have_the_right_volume() {
         assert!((p("box(0,0,0 10,20,30)").mesh().volume() - 6000.0).abs() < 1e-6);
         let c = p("cyl(0,0,0 10 5 512)").mesh().volume();
@@ -2344,6 +2595,102 @@ mod tests {
         assert!((m.mesh().volume() - v0).abs() < 1e-6 * v0, "mirror keeps outward faces");
         assert!((p(base).transform2(&Affine::scale_about(v2(0.0, 0.0), 2.0)).mesh().volume() - 8.0 * v0).abs() < 1e-6 * v0);
         assert!(m.bbox3().max.x <= 1e-9);
+    }
+
+    #[test]
+    fn long_edges_find_the_same_vertices_by_slab_as_by_grid() {
+        // a toothed ring (long cap chords), a comb of thin arms, the arms
+        // turned, and booleans with cut faces
+        let gear: Vec<V2> = (0..4000).map(|k| polar(if k % 2 == 0 { 5.0 } else { 4.9 }, 360.0 * k as f64 / 4000.0)).collect();
+        let mut comb = vec![v2(-5.0, 1.0)];
+        for i in 0..16 {
+            let y = 1.0 + f64::from(i) / 32.0;
+            comb.extend([v2(0.0, y), v2(1000.0, 1000.0 + y), v2(1000.0, 1000.0 + y + 1.0 / 64.0), v2(0.0, y + 1.0 / 64.0)]);
+        }
+        comb.push(v2(-5.0, comb.last().unwrap().y));
+        let gear = Solid::Ext { loops: vec![gear, vec![v2(-1.0, -1.0), v2(1.0, -1.0), v2(1.0, 1.0), v2(-1.0, 1.0)]], z0: 0.0, h: 2.0 };
+        let comb = Solid::Ext { loops: vec![comb], z0: 0.0, h: 1.0 };
+        let turned = comb.transform3(&m_rot('y', 30.0, v3(1.0, 2.0, 3.0)));
+        let cut = Solid::Bool { op: Op::Sub, a: Box::new(gear.clone()), b: Box::new(p("box(-6,-0.5,1 6,0.5,3) + cyl(3,0,-1 1 4 64)")) };
+        for s in [gear, comb, turned, cut, p("sph(0,0,0 1 64) + (sph(0,0,0 1 64) | rz(0.3))")] {
+            let eps = s.eps();
+            let polys = s.polys(eps);
+            let (a, b) = (triangulate_by(&polys, s.weld(eps), true), triangulate_by(&polys, s.weld(eps), false));
+            assert_eq!(a, b, "{}", s.expr(4));
+            assert_eq!(a, s.mesh().tris);
+        }
+    }
+
+    /// Welding as it was first written: every point looks through the 27
+    /// tol-sized cells around its own and takes the first vertex in reach.
+    fn weld_by_fine_cells(polys: &[Pg], tol: f64) -> (Vec<V3>, Vec<Vec<u32>>) {
+        let cell = |p: V3| [(p.x / tol).floor() as i64, (p.y / tol).floor() as i64, (p.z / tol).floor() as i64];
+        let (mut verts, mut faces): (Vec<V3>, Vec<Vec<u32>>) = (Vec::new(), Vec::new());
+        let mut grid: std::collections::HashMap<[i64; 3], Vec<u32>> = std::collections::HashMap::new();
+        let mut exact: std::collections::HashMap<[u64; 3], u32> = std::collections::HashMap::new();
+        for p in polys {
+            let mut f: Vec<u32> = Vec::new();
+            for &q in &p.v {
+                let bits = [(q.x + 0.0).to_bits(), (q.y + 0.0).to_bits(), (q.z + 0.0).to_bits()];
+                let id = *exact.entry(bits).or_insert_with(|| {
+                    let k = cell(q);
+                    let near = (0..27).flat_map(|n| grid.get(&[k[0] + n / 9 - 1, k[1] + n / 3 % 3 - 1, k[2] + n % 3 - 1]).into_iter().flatten()).find(|&&i| (verts[i as usize] - q).len() <= tol).copied();
+                    near.unwrap_or_else(|| {
+                        verts.push(q);
+                        grid.entry(k).or_default().push(verts.len() as u32 - 1);
+                        verts.len() as u32 - 1
+                    })
+                });
+                if f.last() != Some(&id) {
+                    f.push(id);
+                }
+            }
+            while f.len() > 1 && f[0] == f[f.len() - 1] {
+                f.pop();
+            }
+            if f.len() >= 3 {
+                faces.push(f);
+            }
+        }
+        (verts, faces)
+    }
+
+    #[test]
+    fn welding_through_wide_cells_picks_the_same_vertices() {
+        let gear: Vec<V2> = (0..2000).map(|k| polar(if k % 2 == 0 { 5.0 } else { 4.9 }, 360.0 * k as f64 / 2000.0)).collect();
+        let gear = Solid::Ext { loops: vec![gear], z0: 0.0, h: 2.0 };
+        for s in [gear.clone(), gear.transform3(&m_rot('y', 30.0, v3(1.0, 2.0, 3.0))), p("box(0,0,0 2,2,2) - sph(1,1,1 1.2 48) + cyl(1,1,-1 0.3 4 40)"), p("sph(0,0,0 1 64) + (sph(0,0,0 1 64) | rz(0.3))")] {
+            let eps = s.eps();
+            let polys = s.polys(eps);
+            for tol in [s.weld(eps), WELD * eps, 1e-3] {
+                assert!(weld_vertices(&polys, tol) == weld_by_fine_cells(&polys, tol), "{} at {tol}", s.expr(4));
+            }
+        }
+        // crowds of points a fraction of tol apart on both sides of cell
+        // walls, so that many vertices are in reach of a new point
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut rnd = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        for (tol, far) in [(1e-3, 0.0), (0.25, 3.0), (1e-6, 1e6)] {
+            let centres: Vec<V3> = (0..6).map(|k| v3(far + tol * f64::from(k / 2), far - tol * f64::from(k % 3), 0.5 * tol)).collect();
+            let polys: Vec<Pg> = (0..3000)
+                .filter_map(|_| {
+                    let mut pt = || {
+                        let c = centres[(rnd() * 6.0) as usize];
+                        c + v3(rnd() - 0.5, rnd() - 0.5, rnd() - 0.5) * (3.0 * tol)
+                    };
+                    Pg::new(vec![pt(), pt(), pt(), pt()])
+                })
+                .collect();
+            assert!(polys.len() > 2000);
+            let (verts, faces) = weld_vertices(&polys, tol);
+            assert!((verts.clone(), faces) == weld_by_fine_cells(&polys, tol), "tol {tol}");
+            assert!(verts.len() > 6, "tol {tol}: {}", verts.len());
+        }
     }
 
     #[test]

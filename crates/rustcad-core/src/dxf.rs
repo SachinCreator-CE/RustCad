@@ -317,14 +317,25 @@ fn decode_codes(s: &str) -> String {
             i += 3;
             continue;
         }
-        if cs[i] == '\\' && matches!(cs.get(i + 1), Some('U') | Some('u')) && cs.get(i + 2) == Some(&'+') {
-            let hex: String = cs[i + 3..].iter().take(4).collect();
-            if hex.len() == 4 {
-                if let Some(ch) = u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
-                    o.push(ch);
-                    i += 7;
-                    continue;
-                }
+        let esc = |i: usize| {
+            if cs[i] != '\\' || !matches!(cs.get(i + 1), Some('U') | Some('u')) || cs.get(i + 2) != Some(&'+') {
+                return None;
+            }
+            let hex: String = cs.get(i + 3..i + 7)?.iter().collect();
+            u32::from_str_radix(&hex, 16).ok().filter(|_| hex.bytes().all(|b| b.is_ascii_hexdigit()))
+        };
+        if let Some(u) = esc(i) {
+            if let Some(ch) = char::from_u32(u) {
+                o.push(ch);
+                i += 7;
+                continue;
+            }
+            // a UTF-16 surrogate pair, for characters beyond U+FFFF
+            let lo = (i + 7 < cs.len()).then(|| esc(i + 7)).flatten();
+            if let Some(ch) = lo.and_then(|lo| char::decode_utf16([u as u16, lo as u16]).next()?.ok()) {
+                o.push(ch);
+                i += 14;
+                continue;
             }
         }
         o.push(cs[i]);
@@ -335,13 +346,37 @@ fn decode_codes(s: &str) -> String {
 
 /// TEXT as written, so `decode_codes` (and any CAD program) reads back the
 /// very same characters: where a `%%` or `\U+` would be taken as a control
-/// code, every `%` goes out as `%%%` and the backslash as `%%092`.
+/// code, every `%` goes out as `%%%` and the backslash as `%%092`. The file
+/// stays plain ASCII, since R12 readers take 8-bit text in their own code
+/// page: Ø ° ± go out as `%%c %%d %%p`, other characters as `\U+XXXX`
+/// (beyond U+FFFF as a UTF-16 surrogate pair).
 fn encode_codes(s: &str) -> String {
     let unicode = |s: &str| s.contains("\\U+") || s.contains("\\u+");
-    if !s.contains("%%") && !unicode(s) {
-        return s.to_string();
+    let symbol = |c: char| matches!(c, 'Ø' | '°' | '±');
+    let t = if s.contains("%%") || unicode(s) || s.chars().any(symbol) {
+        s.replace('%', "%%%").replace("\\U+", "%%092U+").replace("\\u+", "%%092u+")
+    } else {
+        s.to_string()
+    };
+    if t.bytes().all(|b| (b' '..=b'~').contains(&b)) {
+        return t;
     }
-    s.replace('%', "%%%").replace("\\U+", "%%092U+").replace("\\u+", "%%092u+")
+    let mut o = String::with_capacity(t.len() + 16);
+    let mut u = [0u16; 2];
+    for c in t.chars() {
+        match c {
+            ' '..='~' => o.push(c),
+            'Ø' => o.push_str("%%c"),
+            '°' => o.push_str("%%d"),
+            '±' => o.push_str("%%p"),
+            _ => {
+                for w in c.encode_utf16(&mut u) {
+                    o.push_str(&format!("\\U+{w:04X}"));
+                }
+            }
+        }
+    }
+    o
 }
 
 /// Strip MTEXT formatting. `\P` and `\N` become line breaks, `\~` a space,
@@ -817,8 +852,8 @@ pub fn read(src: &str) -> Result<(Doc, String), String> {
 // -------------------------------------------------------------- write
 
 fn r(v: f64) -> String {
-    let s = crate::fmt::num(v, 9);
-    if s.contains('.') {
+    let s = crate::fmt::num(v, crate::fmt::EXACT);
+    if s.contains(['.', 'e']) {
         s
     } else {
         s + ".0"
@@ -1135,6 +1170,24 @@ mod tests {
         assert_eq!(want[2], "\\U+0041 x");
         // what other programs see: plain text stays plain
         assert!(write(&d).contains("\n1\n100%\n"));
+    }
+
+    #[test]
+    fn non_ascii_text_goes_out_as_ascii_codes() {
+        let texts = ["Ø20 90° ±0.1", "5%Ø", "%%c Ø \\U+0041 °F", "é\tµ — 中 😀", "100%", "\\U+D83D lone"];
+        let mut d = Doc::new();
+        for (i, t) in texts.iter().enumerate() {
+            d.add(Shape::Text { p: v2(0.0, 10.0 * i as f64), h: 2.0, rot: 0.0, s: t.to_string() });
+        }
+        let s = write(&d);
+        assert!(s.bytes().all(|b| b == b'\n' || (b' '..=b'~').contains(&b)), "an R12 file is plain ASCII");
+        assert!(s.contains("\n1\n%%c20 90%%d %%p0.1\n"), "{s}");
+        assert!(s.contains("\n1\n\\U+00E9\\U+0009\\U+00B5 \\U+2014 \\U+4E2D \\U+D83D\\U+DE00\n"), "{s}");
+        assert!(s.contains("\n1\n100%\n"));
+        let (d2, rep) = read(&s).unwrap();
+        assert!(!rep.contains("skipped"), "{rep}");
+        let back: Vec<String> = d2.ents().filter_map(|e| if let Shape::Text { s, .. } = &e.shape { Some(s.clone()) } else { None }).collect();
+        assert_eq!(back, texts);
     }
 
     #[test]

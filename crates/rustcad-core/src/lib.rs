@@ -4,6 +4,7 @@ pub mod aci;
 pub mod cmd;
 pub mod doc;
 pub mod dxf;
+pub mod fillet;
 pub mod fmt;
 pub mod geom;
 pub mod io;

@@ -117,6 +117,90 @@ mod unix {
         std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o644)).unwrap();
     }
 
+    /// `n` links, l1 -> real.rcad, l2 -> l1, ..., in a folder of its own.
+    fn chain(d: &Path, n: usize) -> PathBuf {
+        let mut prev = d.join("real.rcad");
+        std::fs::write(&prev, "// rcad 1\nC 5,5 3 =hole\n").unwrap();
+        for i in 1..=n {
+            let l = d.join(format!("l{i}.rcad"));
+            symlink(prev.file_name().unwrap(), &l).unwrap();
+            prev = l;
+        }
+        prev
+    }
+
+    #[test]
+    fn load_and_save_agree_on_long_symlink_chains() {
+        // macOS follows at most 32 links and Linux 40: past the OS's limit
+        // the drawing can't be read, so it must not be replaced either
+        for n in [35, 45] {
+            let d = out_dir(&format!("chain{n}"));
+            let top = chain(&d, n);
+            let loaded = io::load(&top).map(drop);
+            let saved = io::save(&doc("C 0,0 1"), &top);
+            for i in 1..=n {
+                assert!(is_link(&d.join(format!("l{i}.rcad"))), "{n}: link l{i} was replaced");
+            }
+            assert!(strays(&d).is_empty(), "{:?}", strays(&d));
+            match loaded {
+                Ok(()) => {
+                    assert!(saved.is_ok(), "{n}: loads but does not save: {saved:?}");
+                    assert_eq!(io::present(&top), Ok(true));
+                    assert!(read(&d.join("real.rcad")).contains("C 0,0 1"));
+                }
+                Err(le) => {
+                    let e = saved.expect_err("a drawing that does not load was overwritten");
+                    assert!(e.to_lowercase().contains("symbolic links") && e.contains("not saved"), "{n}: {e}");
+                    assert_eq!(e.matches(&format!("l{n}.rcad")).count(), 1, "{e}");
+                    assert!(le.to_lowercase().contains("symbolic links"), "{le}");
+                    assert!(io::present(&top).is_err(), "{n}: an unreadable file looks missing");
+                    assert_eq!(read(&d.join("real.rcad")), "// rcad 1\nC 5,5 3 =hole\n");
+                }
+            }
+            assert!(n < 40 || io::load(&top).is_err(), "no OS follows {n} links");
+        }
+    }
+
+    #[test]
+    fn present_only_calls_not_found_missing() {
+        let d = out_dir("present");
+        let f = d.join("f.rcad");
+        std::fs::write(&f, "// rcad 1\n").unwrap();
+        assert_eq!(io::present(&f), Ok(true));
+        assert_eq!(io::present(&d.join("none.rcad")), Ok(false));
+        let dang = d.join("dangling.rcad");
+        symlink("none.rcad", &dang).unwrap();
+        assert_eq!(io::present(&dang), Ok(false), "a dangling link names a file to create");
+        let lp = d.join("loop.rcad");
+        symlink("loop.rcad", &lp).unwrap();
+        let e = io::present(&lp).unwrap_err();
+        assert!(e.contains("loop.rcad"), "{e}");
+        assert!(io::write_atomic(&lp, b"x").is_err() && is_link(&lp));
+    }
+
+    #[test]
+    fn a_folder_that_is_not_writable_is_named_as_the_cause() {
+        let d = out_dir("rodir");
+        let rod = d.join("rod");
+        std::fs::create_dir_all(&rod).unwrap();
+        let f = rod.join("f.rcad");
+        std::fs::write(&f, "// rcad 1\n").unwrap();
+        std::fs::set_permissions(&rod, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let probe = std::fs::write(rod.join("probe"), "");
+        let res = (io::save(&doc("C 0,0 1"), &f), io::save(&doc("C 0,0 1"), &rod.join("new.rcad")));
+        std::fs::set_permissions(&rod, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if probe.is_ok() {
+            return; // running as root: every folder is writable
+        }
+        for (e, name) in [(res.0.unwrap_err(), "f.rcad"), (res.1.unwrap_err(), "new.rcad")] {
+            assert!(e.contains(&format!("folder {} is not writable", rod.display())) && e.ends_with("not saved"), "{e}");
+            assert_eq!(e.matches(name).count(), 1, "the file is named once: {e}");
+            assert!(!e.contains("os error"), "{e}");
+        }
+        assert_eq!(read(&f), "// rcad 1\n");
+        assert!(strays(&rod).is_empty());
+    }
+
     #[test]
     fn a_planted_temp_symlink_is_never_written_through() {
         let d = out_dir("planted");
@@ -159,8 +243,10 @@ fn loading_a_non_drawing_does_not_echo_its_contents() {
     let f = d.join("fake_secret.env");
     std::fs::write(&f, "C 0,0 1\nsecret_token=abc123XYZ\n").unwrap();
     let e = fails(io::load(&f));
-    assert!(e.contains("line 2"), "{e}");
-    let low = e.to_lowercase();
+    // the error starts with the file's name; the rest must not quote it
+    let named = format!("{}: ", f.display());
+    assert!(e.starts_with(&named) && e.contains("line 2"), "{e}");
+    let low = e[named.len()..].to_lowercase();
     assert!(!low.contains("abc123") && !low.contains("secret") && !low.contains("token"), "file text leaked: {e}");
 
     // through the command language too (OPEN and IMPORT, as MCP eval runs them)
@@ -192,4 +278,72 @@ fn load_errors_still_point_at_the_problem() {
     assert_eq!(e, "line 2: bad point (use x,y @dx,dy r<a)");
     // nothing is applied from a file that fails to load, and good files still load
     assert_eq!(io::from_rcad("C 0,0 1\nC 1,1 1 =c\nCO 3\n").unwrap().len(), 2);
+}
+
+#[test]
+fn unknown_extensions_are_refused() {
+    let d = out_dir("ext");
+    let mut dd = doc("BOX 0,0 10,10 10");
+    for f in ["part.step", "part", "part.STL.bak", "part.jpg", "part."] {
+        let p = d.join(f);
+        let e = io::save(&dd, &p).unwrap_err();
+        assert!(e.contains("can't write ") && e.ends_with("use .rcad .dxf .svg .png .stl .obj"), "{f}: {e}");
+        assert!(e.starts_with(&format!("{}: ", p.display())), "{f}: {e}");
+        assert!(!p.exists(), "{f} was written");
+        // the command language too
+        for c in ["EXPORT", "SAVE"] {
+            let o = cmd::run_with(&mut dd, &format!("{c} {}", p.display()), true);
+            assert!(!o.ok && o.text.contains("can't write"), "{c} {f}: {}", o.text);
+            assert!(!p.exists(), "{c} {f} was written");
+        }
+    }
+    assert_eq!(io::save(&dd, &d.join("part")).unwrap_err(), format!("{}: can't write a file without extension: use .rcad .dxf .svg .png .stl .obj", d.join("part").display()));
+    assert_eq!(io::format_of(Path::new("UP.RCAD")), Ok("rcad".to_string()), "case-blind");
+    io::save(&dd, &d.join("UP.RCAD")).unwrap();
+    for f in io::FORMATS {
+        assert_eq!(io::format_of(&d.join(format!("x.{f}"))), Ok(f.to_string()));
+    }
+}
+
+#[test]
+fn long_file_names_save() {
+    // names up to the 255-byte limit work, new and existing (the temp name
+    // beside them must fit too)
+    let d = out_dir("longname");
+    let names = [format!("{}.rcad", "a".repeat(245)), format!("{}.rcad", "b".repeat(250)), format!("{}.rcad", "図".repeat(83))];
+    for n in &names {
+        assert!(n.len() <= 255, "{}", n.len());
+        let p = d.join(n);
+        io::save(&doc("C 0,0 1"), &p).unwrap_or_else(|e| panic!("new {}: {e}", n.len()));
+        io::save(&doc("C 0,0 2"), &p).unwrap_or_else(|e| panic!("existing {}: {e}", n.len()));
+        assert!(read(&p).contains("C 0,0 2"));
+    }
+    assert!(strays(&d).is_empty(), "{:?}", strays(&d));
+}
+
+#[test]
+fn a_missing_folder_is_named_as_the_cause() {
+    let d = out_dir("nodir");
+    let p = d.join("nodir").join("new.rcad");
+    let e = io::save(&doc("C 0,0 1"), &p).unwrap_err();
+    assert_eq!(e, format!("{}: folder {} does not exist; not saved", p.display(), d.join("nodir").display()));
+}
+
+#[test]
+fn load_errors_name_the_file_once() {
+    let d = out_dir("named");
+    let a = d.join("a.rcad");
+    std::fs::write(&a, "// rcad 1\n\n// c\nC 0,0 1; T 0,0 1 \"a;b\nc\"\n\nR 0,0\n").unwrap();
+    let e = fails(io::load(&a));
+    assert_eq!(e, format!("{}: line 7: usage: R p1 p2", a.display()));
+    assert_eq!(fails(io::load_unnamed(&a)), "line 7: usage: R p1 p2");
+    // read errors and DXF errors the same way
+    let none = d.join("none.rcad");
+    let e = fails(io::load(&none));
+    assert!(e.starts_with(&format!("{}: ", none.display())) && e.matches("none.rcad").count() == 1, "{e}");
+    assert!(!fails(io::load_unnamed(&none)).contains("none.rcad"));
+    let b = d.join("b.dxf");
+    std::fs::write(&b, "X 1\nfoo\n").unwrap();
+    let e = fails(io::load(&b));
+    assert!(e.starts_with(&format!("{}: ", b.display())) && e.matches("b.dxf").count() == 1, "{e}");
 }

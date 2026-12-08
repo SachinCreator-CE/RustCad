@@ -84,22 +84,127 @@ pub const TEXT_LINE_PITCH: f64 = 5.0 / 3.0;
 /// this em, whose capitals stand about one text height tall.
 pub const TEXT_EM: f64 = 1.42;
 
-/// Ubuntu Light advance widths in thousandths of an em, for ' '..='~'.
-const ADVANCE: [u16; 95] = [
-    228, 274, 392, 653, 564, 831, 648, 240, 310, 310, 472, 564, 246, 282, 246, 359, // ' '..'/'
-    564, 564, 564, 564, 564, 564, 564, 564, 564, 564, 246, 246, 564, 564, 564, 380, // '0'..'?'
-    940, 641, 630, 609, 702, 555, 520, 658, 692, 248, 487, 599, 502, 865, 709, 774, // '@'..'O'
-    592, 774, 618, 517, 548, 680, 624, 921, 608, 569, 560, 310, 359, 310, 564, 490, // 'P'..'_'
-    376, 509, 583, 460, 583, 548, 376, 573, 569, 237, 237, 495, 255, 863, 569, 582, // '`'..'o'
-    583, 583, 374, 428, 387, 569, 480, 775, 499, 474, 455, 319, 262, 319, 564, // 'p'..'~'
+/// Advance widths of the preview font, Ubuntu Light, in thousandths of an
+/// em, for every character it maps: runs of consecutive code points as
+/// (first code point, index of its width in `FONT_ADVANCE`), each run
+/// ending where the next one's widths begin. Read from the font's own
+/// tables; the test `text_width_table_matches_the_drawn_font` checks them.
+const FONT_RUNS: [(u32, u16); 80] = [
+    (0x0, 0), (0x8, 1), (0xd, 3), (0x1d, 4), (0x20, 5), (0xa0, 100), (0x292, 532), (0x2bc, 533), (0x2c6, 534), (0x2c9, 536), (0x2d8, 537),
+    (0x311, 543), (0x384, 544), (0x388, 547), (0x38c, 550), (0x38e, 551), (0x3a3, 571), (0x400, 615), (0x462, 711), (0x472, 713), (0x48a, 717),
+    (0x1e80, 829), (0x1ef2, 835), (0x1f00, 837), (0x1f18, 859), (0x1f20, 865), (0x1f48, 903), (0x1f50, 909), (0x1f59, 917), (0x1f5b, 918),
+    (0x1f5d, 919), (0x1f5f, 920), (0x1f80, 951), (0x1fb6, 1004), (0x1fc6, 1019), (0x1fd6, 1033), (0x1fdd, 1039), (0x1ff2, 1058), (0x1ff6, 1061),
+    (0x2013, 1070), (0x2018, 1073), (0x201c, 1076), (0x2020, 1079), (0x2026, 1082), (0x2030, 1083), (0x2039, 1084), (0x2044, 1086), (0x2070, 1087),
+    (0x2074, 1088), (0x2080, 1094), (0x20ac, 1104), (0x20ae, 1105), (0x20b4, 1106), (0x20b9, 1107), (0x2113, 1108), (0x2116, 1109), (0x2122, 1110),
+    (0x2126, 1111), (0x212e, 1112), (0x2153, 1113), (0x2202, 1125), (0x2206, 1126), (0x220f, 1127), (0x2211, 1128), (0x2215, 1130), (0x2219, 1131),
+    (0x221e, 1133), (0x222b, 1134), (0x2248, 1135), (0x2260, 1136), (0x2264, 1137), (0x25ca, 1139), (0xe0ff, 1140), (0xeffd, 1141), (0xf000, 1142),
+    (0xf0ff, 1145), (0xf200, 1146), (0xf506, 1147), (0xf800, 1159), (0xfb00, 1189),
 ];
 
-/// Advance of one character in ems (other characters take a typical digit's width).
+const FONT_ADVANCE: [u16; 1194] = [
+    0, 0, 228, 228, 0, 228, 274, 392, 653, 564, 831, 648, 240, 310, 310, 472, 564, 246, 282, 246, // U+0000
+    359, 564, 564, 564, 564, 564, 564, 564, 564, 564, 564, 246, 246, 564, 564, 564, 380, 940, 641, 630, // U+002F
+    609, 702, 555, 520, 658, 692, 248, 487, 599, 502, 865, 709, 774, 592, 774, 618, 517, 548, 680, 624, // U+0043
+    921, 608, 569, 560, 310, 359, 310, 564, 490, 376, 509, 583, 460, 583, 548, 376, 573, 569, 237, 237, // U+0057
+    495, 255, 863, 569, 582, 583, 583, 374, 428, 387, 569, 480, 775, 499, 474, 455, 319, 262, 319, 564, // U+006B
+    228, 274, 564, 564, 564, 564, 262, 482, 376, 826, 386, 452, 564, 282, 826, 376, 318, 564, 359, 359, // U+00A0
+    376, 575, 616, 246, 376, 359, 437, 452, 874, 874, 874, 380, 641, 641, 641, 641, 641, 641, 915, 609, // U+00B4
+    555, 555, 555, 555, 248, 248, 248, 248, 716, 709, 774, 774, 774, 774, 774, 564, 774, 680, 680, 680, // U+00C8
+    680, 569, 593, 596, 509, 509, 509, 509, 509, 509, 854, 460, 548, 548, 548, 548, 237, 237, 237, 237, // U+00DC
+    578, 569, 582, 582, 582, 582, 582, 564, 582, 569, 569, 569, 569, 474, 583, 474, 641, 509, 641, 509, // U+00F0
+    641, 509, 609, 460, 609, 460, 609, 460, 609, 460, 702, 615, 716, 583, 555, 548, 555, 548, 555, 548, // U+0104
+    555, 548, 555, 548, 658, 573, 658, 573, 658, 573, 658, 573, 692, 569, 720, 569, 248, 237, 248, 237, // U+0118
+    248, 237, 248, 237, 248, 237, 735, 474, 487, 237, 599, 495, 506, 502, 255, 502, 255, 502, 268, 502, // U+012C
+    309, 516, 255, 709, 569, 709, 569, 709, 569, 569, 709, 569, 774, 582, 774, 582, 774, 582, 990, 944, // U+0140
+    618, 374, 618, 374, 618, 374, 517, 428, 517, 428, 517, 428, 517, 428, 548, 387, 548, 387, 548, 387, // U+0154
+    680, 569, 680, 569, 680, 569, 680, 569, 680, 569, 680, 569, 921, 775, 569, 474, 569, 560, 455, 560, // U+0168
+    455, 560, 455, 247, 583, 712, 612, 583, 583, 602, 604, 635, 490, 716, 784, 612, 583, 572, 555, 694, // U+017C
+    552, 520, 376, 663, 624, 884, 362, 308, 650, 495, 260, 492, 965, 709, 568, 774, 774, 587, 1002, 799, // U+0190
+    675, 583, 618, 517, 428, 552, 299, 387, 563, 387, 548, 693, 584, 780, 681, 654, 553, 560, 455, 545, // U+01A4
+    546, 459, 452, 525, 539, 490, 449, 566, 262, 446, 569, 274, 1262, 1157, 1038, 1017, 739, 492, 1196, 946, // U+01B8
+    806, 641, 509, 248, 237, 774, 582, 680, 569, 680, 569, 680, 569, 680, 569, 680, 569, 548, 641, 509, // U+01CC
+    641, 509, 915, 854, 690, 587, 658, 573, 599, 495, 774, 582, 774, 582, 545, 454, 237, 1262, 1157, 1038, // U+01E0
+    658, 573, 1047, 630, 709, 569, 641, 509, 915, 854, 774, 582, 641, 509, 641, 509, 555, 548, 555, 548, // U+01F4
+    248, 237, 248, 237, 774, 582, 774, 582, 618, 374, 618, 374, 680, 569, 680, 569, 517, 428, 548, 387, // U+0208
+    524, 417, 692, 569, 664, 706, 654, 588, 560, 455, 641, 509, 555, 548, 774, 582, 774, 582, 774, 582, // U+021C
+    774, 582, 569, 474, 357, 698, 388, 237, 929, 929, 641, 627, 473, 516, 579, 428, 454, 473, 406, 644, // U+0230
+    698, 624, 568, 548, 504, 267, 789, 583, 632, 382, 589, 506, 454, 376, 376, 376, 376, 376, 376, 376, // U+0244
+    376, 376, 376, 376, 376, 376, 641, 618, 760, 316, 799, 695, 805, 253, 641, 630, 482, 630, 555, 560, // U+02DB
+    692, 774, 248, 599, 624, 865, 709, 551, 774, 685, 592, 552, 548, 569, 860, 608, 802, 780, 248, 569, // U+0397
+    598, 498, 568, 253, 568, 598, 599, 472, 582, 498, 423, 568, 594, 253, 506, 492, 575, 480, 459, 582, // U+03AC
+    571, 588, 449, 607, 428, 568, 758, 499, 760, 835, 253, 568, 582, 568, 835, 555, 555, 724, 482, 609, // U+03C0
+    517, 248, 248, 487, 1019, 1031, 729, 599, 709, 551, 685, 641, 612, 630, 482, 681, 555, 847, 555, 709, // U+0405
+    709, 599, 680, 865, 692, 774, 685, 592, 609, 548, 551, 860, 608, 693, 609, 966, 974, 707, 822, 596, // U+0419
+    604, 1012, 614, 509, 583, 546, 397, 574, 548, 727, 477, 588, 588, 506, 580, 723, 583, 582, 571, 583, // U+042D
+    460, 434, 474, 754, 499, 575, 518, 805, 809, 579, 734, 512, 477, 782, 532, 548, 548, 569, 397, 477, // U+0441
+    428, 237, 237, 237, 846, 849, 569, 506, 588, 474, 571, 716, 581, 774, 582, 736, 552, 717, 592, 610, // U+0455
+    523, 592, 583, 482, 397, 496, 398, 601, 533, 864, 741, 555, 477, 628, 529, 662, 589, 613, 522, 710, // U+048D
+    573, 700, 587, 803, 650, 1009, 855, 770, 594, 609, 460, 548, 434, 569, 480, 569, 480, 618, 500, 826, // U+04A1
+    660, 617, 522, 625, 518, 620, 569, 814, 655, 814, 655, 248, 847, 727, 598, 531, 688, 580, 692, 583, // U+04B5
+    700, 587, 609, 518, 873, 726, 237, 641, 509, 641, 509, 915, 854, 555, 548, 694, 548, 694, 548, 847, // U+04C9
+    727, 555, 477, 545, 454, 709, 588, 709, 588, 774, 582, 774, 582, 774, 582, 604, 477, 551, 474, 551, // U+04DD
+    474, 551, 474, 609, 518, 482, 397, 822, 734, 921, 775, 921, 775, 921, 775, 569, 474, 598, 598, 598, // U+04F1
+    598, 598, 598, 598, 598, 641, 641, 757, 742, 701, 728, 639, 649, 498, 498, 498, 498, 498, 498, 618, // U+1F03
+    618, 808, 793, 786, 813, 568, 568, 568, 568, 568, 568, 568, 568, 755, 755, 945, 930, 923, 950, 868, // U+1F19
+    868, 253, 253, 253, 253, 253, 253, 253, 253, 311, 311, 501, 486, 479, 506, 424, 424, 582, 582, 582, // U+1F2F
+    582, 582, 582, 784, 820, 1010, 995, 937, 964, 568, 568, 568, 568, 568, 568, 568, 568, 674, 838, 892, // U+1F43
+    816, 835, 835, 835, 835, 835, 835, 835, 835, 790, 825, 1015, 1000, 942, 969, 868, 897, 598, 598, 498, // U+1F5F
+    498, 568, 568, 253, 253, 582, 582, 568, 568, 835, 835, 598, 598, 598, 598, 598, 598, 598, 598, 896, // U+1F73
+    896, 1012, 997, 956, 983, 894, 904, 568, 568, 568, 568, 568, 568, 568, 568, 1012, 1012, 1202, 1187, 1180, // U+1F89
+    1207, 1125, 1125, 835, 835, 835, 835, 835, 835, 835, 835, 1047, 1082, 1272, 1257, 1199, 1226, 1125, 1154, 598, // U+1F9D
+    598, 598, 598, 598, 598, 598, 641, 641, 639, 639, 896, 376, 376, 376, 376, 376, 568, 568, 568, 568, // U+1FB1
+    568, 676, 676, 813, 813, 949, 376, 376, 376, 253, 253, 253, 253, 253, 253, 248, 248, 369, 369, 376, // U+1FC7
+    376, 376, 568, 568, 568, 568, 588, 588, 568, 568, 569, 569, 711, 753, 655, 376, 376, 376, 835, 835, // U+1FDE
+    835, 835, 835, 877, 830, 882, 836, 1037, 376, 376, 496, 996, 996, 230, 230, 230, 392, 392, 392, 469, // U+1FF4
+    469, 360, 996, 1184, 275, 275, 148, 359, 359, 359, 359, 359, 359, 359, 359, 359, 359, 359, 359, 359, // U+2021
+    359, 359, 359, 359, 564, 564, 564, 564, 418, 1097, 713, 780, 932, 866, 866, 866, 866, 866, 866, 866, // U+2086
+    866, 866, 866, 866, 866, 584, 630, 682, 523, 564, 148, 246, 547, 572, 355, 564, 564, 564, 564, 548, // U+215A
+    782, 1682, 977, 613, 631, 451, 3511, 866, 866, 866, 866, 866, 866, 866, 866, 866, 866, 866, 866, 564, // U+E0FF
+    361, 488, 501, 533, 497, 541, 469, 546, 541, 359, 359, 359, 359, 359, 359, 359, 359, 359, 359, 359, // U+F801
+    359, 359, 359, 359, 359, 359, 359, 359, 359, 752, 613, 631, 989, 1007, // U+F815
+];
+
+/// The preview font's advance for `c` in thousandths of an em, if it maps it.
+fn font_advance(c: char) -> Option<u16> {
+    let c = c as u32;
+    let k = FONT_RUNS.partition_point(|r| r.0 <= c).checked_sub(1)?;
+    let (first, at) = FONT_RUNS[k];
+    let end = FONT_RUNS.get(k + 1).map_or(FONT_ADVANCE.len(), |r| usize::from(r.1));
+    let i = usize::from(at) + (c - first) as usize;
+    (i < end).then(|| FONT_ADVANCE[i])
+}
+
+/// Advance of one character in ems, as the previews draw it: invisible
+/// formatting characters take no room, the font's own characters take its
+/// advance, and of those it lacks, combining marks take none and the rest
+/// a half em (a missing-glyph box, or a gap for whitespace and controls).
 fn advance(c: char) -> f64 {
-    match c {
-        ' '..='~' => ADVANCE[c as usize - ' ' as usize] as f64 / 1000.0,
-        _ => 0.564,
-    }
+    let m = match font_advance(c) {
+        _ if ignorable(c) => 0,
+        Some(m) => m,
+        None if combining(c) => 0,
+        None => 500,
+    };
+    f64::from(m) / 1000.0
+}
+
+/// Invisible formatting characters (Unicode default-ignorables: general
+/// category Cf, variation selectors, fillers): never drawn, no advance.
+pub(crate) fn ignorable(ch: char) -> bool {
+    matches!(ch as u32,
+        0x00AD | 0x034F | 0x061C | 0x115F | 0x1160 | 0x17B4 | 0x17B5 | 0x180B..=0x180F | 0x200B..=0x200F
+        | 0x202A..=0x202E | 0x2060..=0x206F | 0x3164 | 0xFE00..=0xFE0F | 0xFEFF | 0xFFA0 | 0xFFF0..=0xFFF8
+        | 0x1BCA0..=0x1BCA3 | 0x1D173..=0x1D17A | 0xE0000..=0xE0FFF)
+        // other Cf: Arabic, Syriac and Kaithi marks, Egyptian format controls
+        || matches!(ch as u32, 0x0600..=0x0605 | 0x06DD | 0x070F | 0x0890 | 0x0891 | 0x08E2 | 0x110BD | 0x110CD | 0x13430..=0x1343F)
+}
+
+/// Combining marks (general category Mn, the common blocks): they sit on
+/// the letter before them, so one the font lacks is left out, not boxed.
+pub(crate) fn combining(ch: char) -> bool {
+    matches!(ch as u32, 0x0300..=0x036F | 0x0483..=0x0489 | 0x0591..=0x05BD | 0x0610..=0x061A | 0x064B..=0x065F
+        | 0x0E31 | 0x0E34..=0x0E3A | 0x0E47..=0x0E4E | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF
+        | 0x302A..=0x302D | 0x3099 | 0x309A | 0xFE20..=0xFE2F)
 }
 
 /// Width of the widest line of `s` at text height `h`, as the previews draw it.
@@ -224,8 +329,15 @@ impl Affine {
     pub fn translate(v: V2) -> Affine {
         Affine { tx: v.x, ty: v.y, ..Affine::ID }
     }
+    /// Rotation by `deg` CCW; exact for multiples of 90 degrees, so a
+    /// quarter turn and back gives the original coordinates bit for bit.
     pub fn rotate(deg: f64) -> Affine {
-        let (s, c) = deg.to_radians().sin_cos();
+        let q = deg / 90.0;
+        let (s, c) = if q == q.round() && q.abs() < 1e15 {
+            [(0.0, 1.0), (1.0, 0.0), (0.0, -1.0), (-1.0, 0.0)][(q as i64).rem_euclid(4) as usize]
+        } else {
+            deg.to_radians().sin_cos()
+        };
         Affine { a: c, b: -s, c: s, d: c, tx: 0.0, ty: 0.0 }
     }
     pub fn scale_xy(sx: f64, sy: f64) -> Affine {
@@ -603,7 +715,14 @@ impl Shape {
             }
             Shape::Solid(s) => Shape::Solid(Box::new(s.transform2(t))),
             Shape::Text { p, h, rot, s } => {
-                let (sc, th, refl) = t.similarity().unwrap_or((t.det().abs().sqrt(), 0.0, true));
+                // A stretch (say a block inserted with unequal x and y
+                // scales) turns the text with its baseline, and mirrors it
+                // only if it flips orientation.
+                let (sc, th, refl) = t.similarity().unwrap_or_else(|| {
+                    let (s, c) = rot.to_radians().sin_cos();
+                    let base = v2(t.a * c + t.b * s, t.c * c + t.d * s);
+                    (t.det().abs().sqrt(), base.ang() - rot, t.det() < 0.0)
+                });
                 // Mirrored text stays readable (rot kept), so moving only its
                 // start would leave the box on the wrong side of the mirror:
                 // centre the readable box on the mirror image of the old one.
@@ -669,11 +788,7 @@ impl Shape {
     pub fn area(&self) -> Option<f64> {
         match self {
             Shape::Circle { r, .. } => Some(std::f64::consts::PI * r * r),
-            Shape::Poly { pts, closed: true } => {
-                let n = pts.len();
-                let s: f64 = (0..n).map(|i| pts[i].cross(pts[(i + 1) % n])).sum();
-                Some(s.abs() / 2.0)
-            }
+            Shape::Poly { pts, closed: true } => Some(shoelace(pts).abs() / 2.0),
             Shape::Hatch { loops } => Some(hatch_area(loops)),
             _ => None,
         }
@@ -687,7 +802,7 @@ impl Shape {
 pub fn solid_save_error(s: &crate::solid::Solid) -> Option<String> {
     let text = s.expr(crate::fmt::EXACT);
     match crate::solid::parse(&text, &|r| Err(format!("unexpected reference {r}"))) {
-        Ok(back) if back.expr(crate::fmt::EXACT) == text => None,
+        Ok(back) if back == *s || back.expr(crate::fmt::EXACT) == text => None,
         Ok(_) => Some("its expression does not read back the same".into()),
         Err(e) => Some(e),
     }
@@ -728,8 +843,10 @@ pub fn dim_parts(a: V2, b: V2, off: f64, h: f64) -> Vec<Shape> {
 /// hatches over it are refused (see `hatch_error`).
 pub const MAX_HATCH_CROSSINGS: usize = 250_000;
 
-/// Most sweep steps (edges handled per row of the sweep, plus crossings)
-/// one hatch may take: rows full of edges cost as much as crossings do.
+/// Extra sweep steps one hatch may take beyond 16 per edge: a step is a
+/// crossing or a filled span re-paired. Edges that never cross need at most
+/// a few per edge, so only crossings (a horizontal edge crossed by many
+/// others flips the pairing of every span it spans) can use this up.
 pub const MAX_HATCH_WORK: usize = 40_000_000;
 
 /// Split an even-odd filled region into horizontal trapezoids
@@ -758,8 +875,9 @@ pub fn hatch_area(loops: &[Vec<V2>]) -> f64 {
 }
 
 /// Why a hatch boundary is too complex to fill, if it is: its edges cross
-/// more than `MAX_HATCH_CROSSINGS` times, or the sweep would take more than
-/// `MAX_HATCH_WORK` steps.
+/// more than `MAX_HATCH_CROSSINGS` times, or their crossings would take the
+/// sweep more than `MAX_HATCH_WORK` extra steps. Never for a hatch whose
+/// edges do not cross, however large or however turned.
 pub fn hatch_error(loops: &[Vec<V2>]) -> Option<String> {
     sweep_trapezoids(loops, |_| {}).err()
 }
@@ -779,171 +897,440 @@ fn y_unkey(k: u64) -> f64 {
 }
 
 /// The sweep behind `trapezoids` and `hatch_area`. It runs upward through
-/// rows between consecutive vertex heights, keeping the edges that span the
-/// row in left-to-right order. Within a row two neighbours whose order at
-/// the row's top is the other way round cross: they swap at their crossing
-/// (lowest first), and only then do the edges next to them become
-/// neighbours and get checked. The order is never re-read from rounded x
-/// values at a crossing, so no crossing is missed. Edge 2k and 2k+1 bound
-/// the k-th filled span; its trapezoid stays open until one of its edges
-/// ends or swaps, so the output is about one trapezoid per vertex and two
-/// per crossing, not one per edge per row.
+/// the vertex heights and the heights where edges cross, keeping the edges
+/// that span the current height in left-to-right order (`SweepOrder`). Each
+/// step touches only what changes there: at a vertex height the edges that
+/// end leave and those that start join by search; at a crossing the two
+/// edges swap. Only edges that have just become neighbours are checked for
+/// a crossing ahead, from their x at the current height and where the first
+/// of them ends; the order is never re-read from rounded x values, so no
+/// crossing is missed. The edges at positions 2k and 2k+1 bound the k-th
+/// filled span; its trapezoid stays open until one of its edges ends or
+/// swaps, so the output is about one trapezoid per vertex and two per
+/// crossing, and the time O((vertices + crossings) log vertices).
 fn sweep_trapezoids(loops: &[Vec<V2>], mut emit: impl FnMut([V2; 4])) -> Result<(), String> {
-    const NONE: usize = usize::MAX;
     let mut edges: Vec<(V2, V2)> = Vec::new();
+    let origin = loops.iter().flatten().next().copied().unwrap_or_default();
     let mut scale = 1.0f64;
     for l in loops {
         for (a, b) in poly_segs(l, true) {
-            scale = scale.max(a.x.abs()).max(a.y.abs());
+            scale = scale.max((a.x - origin.x).abs()).max((a.y - origin.y).abs());
             if (a.y - b.y).abs() > 1e-15 {
                 edges.push(if a.y < b.y { (a, b) } else { (b, a) });
             }
         }
     }
-    // spans narrower than this at both ends are coincident edges, not area
-    let thin = 1e-13 * scale;
     let mut ys: Vec<f64> = edges.iter().flat_map(|(a, b)| [a.y, b.y]).collect();
     ys.sort_by(f64::total_cmp);
     ys.dedup_by(|a, b| (*a - *b).abs() < 1e-12);
-    // exact at the ends, so edges meeting at a vertex agree there
-    let x_at = |i: usize, y: f64| {
-        let (a, b) = edges[i];
-        let t = (y - a.y) / (b.y - a.y);
-        if t <= 0.0 {
-            a.x
-        } else if t >= 1.0 {
-            b.x
-        } else {
-            a.x + (b.x - a.x) * t
-        }
-    };
-    let mut put = |l: usize, r: usize, ya: f64, yb: f64| {
-        if yb <= ya {
-            return;
-        }
-        let ends = [(x_at(l, ya), x_at(r, ya)), (x_at(l, yb), x_at(r, yb))].map(|(xl, xr)| if xr < xl { (0.5 * (xl + xr), 0.5 * (xl + xr)) } else { (xl, xr) });
-        let [(la, ra), (lb, rb)] = ends;
-        if ra - la > thin || rb - lb > thin {
-            emit([v2(la, ya), v2(ra, ya), v2(rb, yb), v2(lb, yb)]);
-        }
-    };
-    let n = edges.len();
-    let mut order: Vec<usize> = (0..n).collect();
-    order.sort_by(|&i, &j| edges[i].0.y.total_cmp(&edges[j].0.y));
-    let mut next = 0;
-    // live edges left to right, and where each one is in that order
-    let (mut act, mut pos): (Vec<usize>, Vec<usize>) = (Vec::new(), vec![NONE; n]);
-    // for the left edge of an open trapezoid: its right edge and its bottom
-    let (mut partner, mut since) = (vec![NONE; n], vec![0.0f64; n]);
-    // x of each live edge at the row's bottom and top
-    let (mut x0, mut x1) = (vec![0.0f64; n], vec![0.0f64; n]);
-    let mut old: Vec<(usize, usize)> = Vec::new();
-    let mut heap = std::collections::BinaryHeap::new();
-    let (mut crossings, mut work) = (0usize, 0usize);
-    let too_many = || format!("too complex to fill (its edges cross more than {MAX_HATCH_CROSSINGS} times)");
-    let too_long = || format!("too complex to fill (over {MAX_HATCH_WORK} sweep steps)");
-    for w in ys.windows(2) {
-        let (y0, y1) = (w[0], w[1]);
-        let ym = 0.5 * (y0 + y1);
-        old.clear();
-        old.extend(act.as_chunks::<2>().0.iter().map(|&[l, r]| (l, r)));
-        for &i in &act {
-            pos[i] = NONE;
-        }
-        // no edge starts or ends strictly inside this row, so one live set serves it
-        act.retain(|&i| edges[i].1.y > ym);
-        while next < n && edges[order[next]].0.y <= ym {
-            if edges[order[next]].1.y > ym {
-                act.push(order[next]);
-            }
-            next += 1;
-        }
-        work += act.len() + old.len();
-        if work > MAX_HATCH_WORK {
-            return Err(too_long());
-        }
-        for &i in &act {
-            x0[i] = x_at(i, y0);
-            x1[i] = x_at(i, y1);
-        }
-        // mostly in order already; edges meeting at y0 go by where they head
-        act.sort_by(|&i, &j| x0[i].total_cmp(&x0[j]).then(x1[i].total_cmp(&x1[j])).then(i.cmp(&j)));
-        for (k, &i) in act.iter().enumerate() {
-            pos[i] = k;
-        }
-        // spans whose edges are no longer side by side end at y0, new ones start
-        for &(l, r) in &old {
-            if !(pos[l] != NONE && pos[l] % 2 == 0 && pos[r] == pos[l] + 1) {
-                put(l, r, since[l], y0);
-                partner[l] = NONE;
-            }
-        }
-        for &[l, r] in act.as_chunks::<2>().0 {
-            if partner[l] != r {
-                partner[l] = r;
-                since[l] = y0;
-            }
-        }
-        // where neighbour a (left) meets b, from their x at both ends of the row;
-        // never below the sweep's current height
-        let meet = |a: usize, b: usize, ycur: f64| {
-            let (d0, d1) = (x0[b] - x0[a], x1[b] - x1[a]);
-            let t = if d0 <= 0.0 { 0.0 } else { (d0 / (d0 - d1)).min(1.0) };
-            (y0 + (y1 - y0) * t).max(ycur)
-        };
-        heap.clear();
-        for k in 1..act.len() {
-            let (a, b) = (act[k - 1], act[k]);
-            if x1[a] > x1[b] {
-                heap.push(std::cmp::Reverse((y_key(meet(a, b, y0)), a, b)));
-            }
-        }
-        while let Some(std::cmp::Reverse((key, a, b))) = heap.pop() {
-            let k = pos[a];
-            if pos[b] != k.wrapping_add(1) {
-                continue; // no longer neighbours
-            }
-            crossings += 1;
-            work += 1;
-            if crossings > MAX_HATCH_CROSSINGS {
-                return Err(too_many());
-            }
-            if work > MAX_HATCH_WORK {
-                return Err(too_long());
-            }
-            let y = y_unkey(key);
-            // the spans holding a or b end at the crossing and restart above it
-            let slots = if k % 2 == 0 { [k / 2, k / 2] } else { [k / 2, k / 2 + 1] };
-            for s in slots {
-                if 2 * s + 1 < act.len() && partner[act[2 * s]] != NONE {
-                    let (l, r) = (act[2 * s], act[2 * s + 1]);
-                    put(l, r, since[l], y);
-                    partner[l] = NONE;
-                }
-            }
-            act.swap(k, k + 1);
-            pos[a] = k + 1;
-            pos[b] = k;
-            for s in slots {
-                if 2 * s + 1 < act.len() {
-                    partner[act[2 * s]] = act[2 * s + 1];
-                    since[act[2 * s]] = y;
-                }
-            }
-            if k > 0 && x1[act[k - 1]] > x1[b] {
-                heap.push(std::cmp::Reverse((y_key(meet(act[k - 1], b, y)), act[k - 1], b)));
-            }
-            if k + 2 < act.len() && x1[a] > x1[act[k + 2]] {
-                heap.push(std::cmp::Reverse((y_key(meet(a, act[k + 2], y)), a, act[k + 2])));
-            }
-        }
+    if ys.len() < 2 {
+        return Ok(());
     }
-    if let Some(&top) = ys.last() {
-        for &[l, r] in act.as_chunks::<2>().0 {
-            put(l, r, since[l], top);
+    // an edge spans the rows whose middle lies within it: [joins, leaves)
+    let mids: Vec<f64> = ys.windows(2).map(|w| 0.5 * (w[0] + w[1])).collect();
+    let span: Vec<(usize, usize)> = edges.iter().map(|(a, b)| (mids.partition_point(|&m| m < a.y), mids.partition_point(|&m| m < b.y))).collect();
+    let n = edges.len();
+    let mut by_start: Vec<usize> = (0..n).filter(|&i| span[i].0 < span[i].1).collect();
+    let mut by_end = by_start.clone();
+    by_start.sort_by_key(|&i| span[i].0);
+    by_end.sort_by_key(|&i| span[i].1);
+    let mut sw = Sweep {
+        edges: &edges,
+        // spans narrower than this at both ends are coincident edges, not area
+        thin: 1e-13 * scale,
+        emit: &mut emit,
+        ord: SweepOrder::new(n),
+        alive: vec![false; n],
+        partner: vec![NONE; n],
+        rev: vec![NONE; n],
+        since: vec![0.0; n],
+        heap: std::collections::BinaryHeap::new(),
+        crossings: 0,
+        work: 0,
+        budget: MAX_HATCH_WORK.saturating_add(n.saturating_mul(16)),
+        dirty: Vec::new(),
+    };
+    let (mut js, mut je) = (0, 0);
+    let (mut ends, mut join): (Vec<usize>, Vec<usize>) = (Vec::new(), Vec::new());
+    for (i, &y) in ys.iter().enumerate() {
+        while let Some(&std::cmp::Reverse((key, a, b))) = sw.heap.peek() {
+            if y_unkey(key) > y {
+                break;
+            }
+            sw.heap.pop();
+            sw.swap(a, b, y_unkey(key))?;
+        }
+        sw.dirty.clear();
+        let e0 = je;
+        while je < by_end.len() && span[by_end[je]].1 == i {
+            je += 1;
+        }
+        let s0 = js;
+        while js < by_start.len() && span[by_start[js]].0 == i {
+            js += 1;
+        }
+        // an edge that starts where one ends (most vertices) takes its place
+        let top = |e: usize| (edges[e].1.x, edges[e].1.y);
+        let cmp = |p: (f64, f64), q: (f64, f64)| p.0.total_cmp(&q.0).then(p.1.total_cmp(&q.1));
+        ends.clear();
+        ends.extend_from_slice(&by_end[e0..je]);
+        ends.sort_by(|&a, &b| cmp(top(a), top(b)));
+        join.clear();
+        for &z in &by_start[s0..js] {
+            let p = (edges[z].0.x, edges[z].0.y);
+            let from = ends.partition_point(|&x| cmp(top(x), p).is_lt());
+            match ends[from..].iter().take_while(|&&x| top(x) == p).find(|&&x| sw.alive[x]) {
+                Some(&x) => sw.replace(x, z, y),
+                None => join.push(z),
+            }
+        }
+        for &x in &by_end[e0..je] {
+            if sw.alive[x] {
+                sw.leave(x, y);
+            }
+        }
+        if !join.is_empty() {
+            // edges meeting at y go by where they head
+            let y1 = ys[i + 1];
+            let key = |e: usize| (edge_x(edges[e], y), edge_x(edges[e], y1), e);
+            let order = |p: (f64, f64, usize), q: (f64, f64, usize)| p.0.total_cmp(&q.0).then(p.1.total_cmp(&q.1)).then(p.2.cmp(&q.2));
+            join.sort_by(|&a, &b| order(key(a), key(b)));
+            for &e in &join {
+                let k = sw.ord.count_before(|o| order(key(o), key(e)).is_lt());
+                sw.ord.insert(k, e);
+                sw.alive[e] = true;
+                sw.dirty.push(e);
+            }
+        }
+        for j in 0..sw.dirty.len() {
+            let e = sw.dirty[j];
+            if sw.alive[e] {
+                sw.repair(e, y)?;
+            }
+        }
+        for j in 0..sw.dirty.len() {
+            let e = sw.dirty[j];
+            if sw.alive[e] {
+                let k = sw.ord.rank(e);
+                if k > 0 {
+                    sw.check(sw.ord.at(k - 1), e, y);
+                }
+                if k + 1 < sw.ord.len() {
+                    sw.check(e, sw.ord.at(k + 1), y);
+                }
+            }
         }
     }
     Ok(())
+}
+
+/// x of edge (a, b) (a below b) at height y; exact at its ends, so edges
+/// meeting at a vertex agree there.
+fn edge_x((a, b): (V2, V2), y: f64) -> f64 {
+    let t = (y - a.y) / (b.y - a.y);
+    if t <= 0.0 {
+        a.x
+    } else if t >= 1.0 {
+        b.x
+    } else {
+        a.x + (b.x - a.x) * t
+    }
+}
+
+/// State of `sweep_trapezoids`. `partner[l] = r` (and `rev[r] = l`) while
+/// edges l and r bound an open trapezoid, which started at `since[l]`.
+struct Sweep<'a, F: FnMut([V2; 4])> {
+    edges: &'a [(V2, V2)],
+    thin: f64,
+    emit: &'a mut F,
+    ord: SweepOrder,
+    alive: Vec<bool>,
+    partner: Vec<usize>,
+    rev: Vec<usize>,
+    since: Vec<f64>,
+    heap: std::collections::BinaryHeap<std::cmp::Reverse<(u64, usize, usize)>>,
+    crossings: usize,
+    work: usize,
+    budget: usize,
+    /// edges whose neighbours changed at this height
+    dirty: Vec<usize>,
+}
+
+impl<F: FnMut([V2; 4])> Sweep<'_, F> {
+    fn x_at(&self, i: usize, y: f64) -> f64 {
+        edge_x(self.edges[i], y)
+    }
+    fn put(&mut self, l: usize, r: usize, ya: f64, yb: f64) {
+        if yb <= ya {
+            return;
+        }
+        let ends = [(self.x_at(l, ya), self.x_at(r, ya)), (self.x_at(l, yb), self.x_at(r, yb))].map(|(xl, xr)| if xr < xl { (0.5 * (xl + xr), 0.5 * (xl + xr)) } else { (xl, xr) });
+        let [(la, ra), (lb, rb)] = ends;
+        if ra - la > self.thin || rb - lb > self.thin {
+            (self.emit)([v2(la, ya), v2(ra, ya), v2(rb, yb), v2(lb, yb)]);
+        }
+    }
+    /// End, at y, the trapezoids edge e bounds.
+    fn release(&mut self, e: usize, y: f64) {
+        for l in [e, self.rev[e]] {
+            if l != NONE && self.partner[l] != NONE {
+                let r = self.partner[l];
+                self.put(l, r, self.since[l], y);
+                self.partner[l] = NONE;
+                self.rev[r] = NONE;
+            }
+        }
+    }
+    /// Make the span at position 2k, 2k+1 the open trapezoid it should be;
+    /// false if it already was (or there is none).
+    fn fix_span(&mut self, k: usize, y: f64) -> bool {
+        if 2 * k + 1 >= self.ord.len() {
+            return false;
+        }
+        let (l, r) = (self.ord.at(2 * k), self.ord.at(2 * k + 1));
+        if self.partner[l] == r {
+            return false;
+        }
+        self.release(l, y);
+        self.release(r, y);
+        self.partner[l] = r;
+        self.rev[r] = l;
+        self.since[l] = y;
+        true
+    }
+    fn spend(&mut self) -> Result<(), String> {
+        self.work += 1;
+        if self.work > self.budget {
+            return Err(format!("too complex to fill (over {} sweep steps)", self.budget));
+        }
+        Ok(())
+    }
+    /// Edge x ends at y where edge z starts, in its place.
+    fn replace(&mut self, x: usize, z: usize, y: f64) {
+        self.release(x, y);
+        self.ord.replace(x, z);
+        self.alive[x] = false;
+        self.alive[z] = true;
+        self.dirty.push(z);
+    }
+    /// Edge e ends at y.
+    fn leave(&mut self, e: usize, y: f64) {
+        self.release(e, y);
+        let k = self.ord.rank(e);
+        self.ord.remove(e);
+        self.alive[e] = false;
+        if k > 0 {
+            self.dirty.push(self.ord.at(k - 1));
+        }
+        if k < self.ord.len() {
+            self.dirty.push(self.ord.at(k));
+        }
+    }
+    /// Re-pair the spans from dirty edge e rightward, as far as they changed
+    /// (all the way across a stretch whose position parity flipped).
+    fn repair(&mut self, e: usize, y: f64) -> Result<(), String> {
+        let mut k = self.ord.rank(e) / 2;
+        while self.fix_span(k, y) {
+            self.spend()?;
+            k += 1;
+        }
+        Ok(())
+    }
+    /// Queue the crossing of neighbours a (left) and b ahead of height y,
+    /// if they cross before the first of them ends.
+    fn check(&mut self, a: usize, b: usize, y: f64) {
+        let ye = self.edges[a].1.y.min(self.edges[b].1.y);
+        if ye <= y {
+            return;
+        }
+        let (d0, d1) = (self.x_at(b, y) - self.x_at(a, y), self.x_at(b, ye) - self.x_at(a, ye));
+        if d1 < 0.0 {
+            let t = if d0 <= 0.0 { 0.0 } else { (d0 / (d0 - d1)).min(1.0) };
+            let yc = (y + (ye - y) * t).max(y);
+            self.heap.push(std::cmp::Reverse((y_key(yc), a, b)));
+        }
+    }
+    /// Neighbours a (left) and b cross at y, if they still are neighbours.
+    fn swap(&mut self, a: usize, b: usize, y: f64) -> Result<(), String> {
+        if !self.alive[a] || !self.alive[b] {
+            return Ok(());
+        }
+        let k = self.ord.rank(a);
+        if k + 1 >= self.ord.len() || self.ord.at(k + 1) != b {
+            return Ok(());
+        }
+        self.crossings += 1;
+        if self.crossings > MAX_HATCH_CROSSINGS {
+            return Err(format!("too complex to fill (its edges cross more than {MAX_HATCH_CROSSINGS} times)"));
+        }
+        self.spend()?;
+        // the spans holding a or b end at the crossing and restart above it
+        self.release(a, y);
+        self.release(b, y);
+        self.ord.swap(a, b);
+        for p in [k, k + 1] {
+            self.fix_span(p / 2, y);
+        }
+        if k > 0 {
+            self.check(self.ord.at(k - 1), b, y);
+        }
+        if k + 2 < self.ord.len() {
+            self.check(a, self.ord.at(k + 2), y);
+        }
+        Ok(())
+    }
+}
+
+/// The sweep's left-to-right order of live edges: a treap keyed by position
+/// (with parent links), so finding an edge's position, the edge at a
+/// position, inserting and removing all take O(log n).
+struct SweepOrder {
+    l: Vec<usize>,
+    r: Vec<usize>,
+    up: Vec<usize>,
+    size: Vec<usize>,
+    pri: Vec<u64>,
+    /// edge held by each node, and node holding each edge
+    edge: Vec<usize>,
+    node: Vec<usize>,
+    root: usize,
+    seed: u64,
+}
+
+impl SweepOrder {
+    fn new(n: usize) -> SweepOrder {
+        SweepOrder { l: vec![NONE; n], r: vec![NONE; n], up: vec![NONE; n], size: vec![0; n], pri: vec![0; n], edge: vec![NONE; n], node: vec![NONE; n], root: NONE, seed: 0x9e37_79b9_7f4a_7c15 }
+    }
+    fn sz(&self, t: usize) -> usize {
+        if t == NONE {
+            0
+        } else {
+            self.size[t]
+        }
+    }
+    fn len(&self) -> usize {
+        self.sz(self.root)
+    }
+    fn pull(&mut self, t: usize) {
+        self.size[t] = 1 + self.sz(self.l[t]) + self.sz(self.r[t]);
+        for c in [self.l[t], self.r[t]] {
+            if c != NONE {
+                self.up[c] = t;
+            }
+        }
+    }
+    fn merge(&mut self, a: usize, b: usize) -> usize {
+        if a == NONE {
+            return b;
+        }
+        if b == NONE {
+            return a;
+        }
+        if self.pri[a] > self.pri[b] {
+            self.r[a] = self.merge(self.r[a], b);
+            self.pull(a);
+            a
+        } else {
+            self.l[b] = self.merge(a, self.l[b]);
+            self.pull(b);
+            b
+        }
+    }
+    /// The first k nodes of t, and the rest.
+    fn split(&mut self, t: usize, k: usize) -> (usize, usize) {
+        if t == NONE {
+            return (NONE, NONE);
+        }
+        let ls = self.sz(self.l[t]);
+        if k <= ls {
+            let (a, b) = self.split(self.l[t], k);
+            self.l[t] = b;
+            self.pull(t);
+            (a, t)
+        } else {
+            let (a, b) = self.split(self.r[t], k - ls - 1);
+            self.r[t] = a;
+            self.pull(t);
+            (t, b)
+        }
+    }
+    fn set_root(&mut self, t: usize) {
+        self.root = t;
+        if t != NONE {
+            self.up[t] = NONE;
+        }
+    }
+    /// Put edge e (never inserted before) at position k.
+    fn insert(&mut self, k: usize, e: usize) {
+        self.seed ^= self.seed << 13;
+        self.seed ^= self.seed >> 7;
+        self.seed ^= self.seed << 17;
+        (self.l[e], self.r[e], self.size[e], self.pri[e], self.edge[e], self.node[e]) = (NONE, NONE, 1, self.seed, e, e);
+        let (a, b) = self.split(self.root, k);
+        let a = self.merge(a, e);
+        let t = self.merge(a, b);
+        self.set_root(t);
+    }
+    fn remove(&mut self, e: usize) {
+        let k = self.rank(e);
+        let (a, b) = self.split(self.root, k);
+        let (_, c) = self.split(b, 1);
+        let t = self.merge(a, c);
+        self.set_root(t);
+    }
+    /// Position of edge e.
+    fn rank(&self, e: usize) -> usize {
+        let mut t = self.node[e];
+        let mut k = self.sz(self.l[t]);
+        while self.up[t] != NONE {
+            let p = self.up[t];
+            if self.r[p] == t {
+                k += self.sz(self.l[p]) + 1;
+            }
+            t = p;
+        }
+        k
+    }
+    /// Edge at position k.
+    fn at(&self, mut k: usize) -> usize {
+        let mut t = self.root;
+        loop {
+            let ls = self.sz(self.l[t]);
+            if k < ls {
+                t = self.l[t];
+            } else if k == ls {
+                return self.edge[t];
+            } else {
+                k -= ls + 1;
+                t = self.r[t];
+            }
+        }
+    }
+    /// How many edges come before a new one, given which do.
+    fn count_before(&self, before: impl Fn(usize) -> bool) -> usize {
+        let (mut t, mut k) = (self.root, 0);
+        while t != NONE {
+            if before(self.edge[t]) {
+                k += self.sz(self.l[t]) + 1;
+                t = self.r[t];
+            } else {
+                t = self.l[t];
+            }
+        }
+        k
+    }
+    /// Edge z (never inserted before) takes the place of edge x.
+    fn replace(&mut self, x: usize, z: usize) {
+        let t = self.node[x];
+        self.edge[t] = z;
+        self.node[z] = t;
+    }
+    /// Exchange the places of edges a and b.
+    fn swap(&mut self, a: usize, b: usize) {
+        let (na, nb) = (self.node[a], self.node[b]);
+        self.edge.swap(na, nb);
+        self.node.swap(a, b);
+    }
 }
 
 pub fn point_in_poly(p: V2, poly: &[V2]) -> bool {
@@ -952,7 +1339,7 @@ pub fn point_in_poly(p: V2, poly: &[V2]) -> bool {
     let mut j = n.wrapping_sub(1);
     for i in 0..n {
         let (a, b) = (poly[i], poly[j]);
-        if (a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x {
+        if (a.y > p.y) != (b.y > p.y) && p.x - a.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) {
             inside = !inside;
         }
         j = i;
@@ -1064,18 +1451,9 @@ pub fn isect_shapes(a: &Shape, b: &Shape) -> Vec<V2> {
 
 // ------------------------------------------------------------- Offset
 
-fn line_x(p: (V2, V2), q: (V2, V2)) -> Option<V2> {
-    let r = p.1 - p.0;
-    let s = q.1 - q.0;
-    let den = r.cross(s);
-    if den.abs() < 1e-12 * r.len() * s.len() {
-        return None;
-    }
-    Some(p.0 + r * ((q.0 - p.0).cross(s) / den))
-}
-
 /// Offset by `d`: positive = left of direction for lines/open polylines,
-/// outward for circles, arcs and closed polylines.
+/// outward for circles, arcs and closed polylines. Polylines lose the edges
+/// the offset shrinks away (see `offset_poly`); None when nothing is left.
 pub fn offset(s: &Shape, d: f64) -> Option<Shape> {
     match s {
         Shape::Line { a, b } => {
@@ -1084,54 +1462,336 @@ pub fn offset(s: &Shape, d: f64) -> Option<Shape> {
         }
         Shape::Circle { c, r } => (r + d > 1e-12).then(|| Shape::Circle { c: *c, r: r + d }),
         Shape::Arc { c, r, a0, a1 } => (r + d > 1e-12).then(|| Shape::Arc { c: *c, r: r + d, a0: *a0, a1: *a1 }),
-        Shape::Poly { pts, closed } => {
-            let segs = poly_segs(pts, *closed);
-            if segs.is_empty() {
+        Shape::Poly { pts, closed } => offset_poly(pts, *closed, d)
+            .filter(|pts| pts.iter().all(|p| p.x.is_finite() && p.y.is_finite()))
+            .map(|pts| Shape::Poly { pts, closed: *closed }),
+        Shape::Text { .. } | Shape::Hatch { .. } | Shape::Dim { .. } | Shape::Solid(_) => None,
+    }
+}
+
+/// Unit directions closer to parallel than this count as parallel.
+const PARALLEL: f64 = 1e-9;
+
+/// Twice the signed area of a closed outline (positive when CCW), summed
+/// about its first point so that it holds up far from the origin.
+fn shoelace(v: &[V2]) -> f64 {
+    let Some(&o) = v.first() else { return 0.0 };
+    (1..v.len().saturating_sub(1)).map(|i| (v[i] - o).cross(v[i + 1] - o)).sum()
+}
+
+/// `w` scaled to length 1 (`w` not zero).
+fn unit(w: V2) -> V2 {
+    w * (1.0 / w.len())
+}
+
+/// `pts` without repeated points and without zero-width spikes (a vertex
+/// where the outline runs straight back the way it came).
+fn drop_spikes(pts: &[V2], closed: bool, tiny: f64) -> Vec<V2> {
+    let back = |a: V2, b: V2, c: V2| {
+        let (p, q) = (unit(b - a), unit(c - b));
+        p.dot(q) < 0.0 && p.cross(q).abs() <= PARALLEL
+    };
+    let mut v: Vec<V2> = Vec::with_capacity(pts.len());
+    for &p in pts {
+        if v.last().is_some_and(|l| l.dist(p) <= tiny) {
+            continue;
+        }
+        v.push(p);
+        while v.len() >= 3 && back(v[v.len() - 3], v[v.len() - 2], v[v.len() - 1]) {
+            let last = v.pop().unwrap();
+            v.pop();
+            if v.last().is_some_and(|l| l.dist(last) > tiny) {
+                v.push(last);
+            }
+        }
+    }
+    if closed {
+        loop {
+            while v.len() > 1 && v[v.len() - 1].dist(v[0]) <= tiny {
+                v.pop();
+            }
+            let n = v.len();
+            if n >= 3 && back(v[n - 2], v[n - 1], v[0]) {
+                v.pop();
+            } else if n >= 3 && back(v[n - 1], v[0], v[1]) {
+                v.remove(0);
+            } else {
+                break;
+            }
+        }
+    }
+    v
+}
+
+/// Offsets one polyline by `|d|` as if the distance grew from 0: every edge
+/// slides along its normal and the corners between neighbours follow
+/// (mitred). An edge that shrinks to nothing on the way is dropped and its
+/// neighbours meet directly, the way chamfers, small fillets and narrow
+/// steps close up. Neighbours that end up running back along each other (a
+/// notch or tab closing) cancel where they overlap, so the shorter one goes,
+/// and neighbours left on one line become one edge. None when every edge
+/// collapses, or when a closed outline vanishes or turns inside out.
+fn offset_poly(pts: &[V2], closed: bool, d: f64) -> Option<Vec<V2>> {
+    if d == 0.0 {
+        return Some(pts.to_vec());
+    }
+    if !d.is_finite() {
+        return None;
+    }
+    // worked about the first point, and toleranced by the outline's own
+    // size: a part far from the origin offsets like the same part at it
+    let o0 = *pts.first()?;
+    let local: Vec<V2> = pts.iter().map(|&p| p - o0).collect();
+    let size = local.iter().fold(0.0f64, |s, p| s.max(p.x.abs()).max(p.y.abs()));
+    if !size.is_finite() {
+        return None;
+    }
+    let v = drop_spikes(&local, closed, (1e-12 * size).max(1e-300));
+    if v.len() < if closed { 3 } else { 2 } {
+        return None;
+    }
+    // closed outlines: positive = outward whatever the winding
+    let sgn = if closed && shoelace(&v) > 0.0 { -d.signum() } else { d.signum() };
+    let m = if closed { v.len() } else { v.len() - 1 };
+    let u: Vec<V2> = (0..m).map(|i| unit(v[(i + 1) % v.len()] - v[i])).collect();
+    let nrm: Vec<V2> = u.iter().map(|u| u.perp() * sgn).collect();
+    let mut o = Offsetter {
+        dist: d.abs(),
+        now: 0.0,
+        size,
+        eps: (1e-9 * size).max(64.0 * f64::EPSILON * (size + d.abs())),
+        closed,
+        line: (0..m).map(|i| nrm[i].dot(v[i])).collect(),
+        nrm,
+        prev: (0..m).map(|i| if i > 0 { i - 1 } else if closed { m - 1 } else { NONE }).collect(),
+        next: (0..m).map(|i| if i + 1 < m { i + 1 } else if closed { 0 } else { NONE }).collect(),
+        start: vec![(v2(0.0, 0.0), v2(0.0, 0.0)); m],
+        end: (v[v.len() - 1], v2(0.0, 0.0)),
+        version: vec![0; m],
+        live: m,
+        first: 0,
+        heap: std::collections::BinaryHeap::new(),
+        u,
+    };
+    for i in 0..m {
+        let p = o.prev[i];
+        o.start[i] = (v[i], if p == NONE { o.nrm[i] } else { o.miter(p, i) });
+    }
+    if !closed {
+        o.end.1 = o.nrm[m - 1];
+    }
+    for i in 0..m {
+        o.schedule(i);
+    }
+    while let Some(std::cmp::Reverse((key, e, ver))) = o.heap.pop() {
+        if ver != o.version[e] {
+            continue;
+        }
+        let t = y_unkey(key);
+        o.now = t;
+        let (s, f) = (o.start[e], o.stop(e));
+        let c = (s.0 + s.1 * t + f.0 + f.1 * t) * 0.5;
+        let (a, b) = (o.prev[e], o.next[e]);
+        o.kill(e);
+        if o.too_few() {
+            return None;
+        }
+        match (a, b) {
+            (NONE, NONE) => return None,
+            (NONE, b) => o.restart(b, c, t),
+            (a, NONE) => o.reend(a, c, t),
+            (a, b) => o.join(a, b, c, t)?,
+        }
+    }
+    let at = |p: (V2, V2)| p.0 + p.1 * o.dist;
+    let mut out = Vec::with_capacity(o.live + 1);
+    let mut e = o.first;
+    for _ in 0..o.live {
+        out.push(at(o.start[e]));
+        e = o.next[e];
+    }
+    if closed {
+        let (a0, a1) = (shoelace(&v), shoelace(&out));
+        if a1.abs() <= 1e-10 * a0.abs() || (a0 > 0.0) != (a1 > 0.0) {
+            return None;
+        }
+    } else {
+        out.push(at(o.end));
+    }
+    Some(out.into_iter().map(|p| p + o0).collect())
+}
+
+const NONE: usize = usize::MAX;
+
+/// State of `offset_poly`: the live edges as a linked list, each with its
+/// start corner as `base + offset * velocity`, and a queue of the offsets at
+/// which edges shrink to nothing.
+struct Offsetter {
+    dist: f64,
+    /// offset reached so far
+    now: f64,
+    /// largest coordinate of the outline, about its first point
+    size: f64,
+    eps: f64,
+    closed: bool,
+    u: Vec<V2>,
+    nrm: Vec<V2>,
+    /// edge e runs along nrm[e].p = line[e] + offset
+    line: Vec<f64>,
+    prev: Vec<usize>,
+    next: Vec<usize>,
+    start: Vec<(V2, V2)>,
+    /// end corner of an open polyline's last edge
+    end: (V2, V2),
+    /// bumped to forget queued events; u32::MAX once the edge is gone
+    version: Vec<u32>,
+    live: usize,
+    first: usize,
+    heap: std::collections::BinaryHeap<std::cmp::Reverse<(u64, usize, u32)>>,
+}
+
+impl Offsetter {
+    /// Velocity w of the corner between edges a and b (na.w = nb.w = 1),
+    /// which are not antiparallel.
+    fn miter(&self, a: usize, b: usize) -> V2 {
+        let (na, nb) = (self.nrm[a], self.nrm[b]);
+        let dot = na.dot(nb);
+        if dot >= 0.0 {
+            (na + nb) * (1.0 / (1.0 + dot))
+        } else {
+            // a sharp turn: 1 + dot cancels away, so solve the two lines directly
+            v2(nb.y - na.y, na.x - nb.x) * (1.0 / na.cross(nb))
+        }
+    }
+    /// Where the lines of edges a and b cross at offset 0, unless they are
+    /// too near parallel for that to be sharper than `c` at offset `t`.
+    fn meet(&self, a: usize, b: usize, c: V2, t: f64, w: V2) -> V2 {
+        let (na, nb) = (self.nrm[a], self.nrm[b]);
+        let det = na.cross(nb);
+        if det.abs() < 1e-6 {
+            return c - w * t;
+        }
+        let (ha, hb) = (self.line[a], self.line[b]);
+        v2(ha * nb.y - hb * na.y, na.x * hb - nb.x * ha) * (1.0 / det)
+    }
+    /// `c` moved onto the line of edge e at offset t.
+    fn onto(&self, e: usize, c: V2, t: f64) -> V2 {
+        c + self.nrm[e] * (self.line[e] + t - self.nrm[e].dot(c))
+    }
+    fn stop(&self, e: usize) -> (V2, V2) {
+        if self.next[e] == NONE {
+            self.end
+        } else {
+            self.start[self.next[e]]
+        }
+    }
+    fn too_few(&self) -> bool {
+        self.live < if self.closed { 3 } else { 1 }
+    }
+    fn kill(&mut self, e: usize) {
+        let (p, n) = (self.prev[e], self.next[e]);
+        if p != NONE {
+            self.next[p] = n;
+        }
+        if n != NONE {
+            self.prev[n] = p;
+        }
+        if self.first == e {
+            self.first = n;
+        }
+        self.version[e] = u32::MAX;
+        self.live -= 1;
+    }
+    /// Queue the offset at which edge e shrinks to nothing, if it does by `dist`.
+    fn schedule(&mut self, e: usize) {
+        if self.version[e] == u32::MAX {
+            return;
+        }
+        self.version[e] += 1;
+        let (s, f) = (self.start[e], self.stop(e));
+        let (len0, rate) = ((f.0 - s.0).dot(self.u[e]), (f.1 - s.1).dot(self.u[e]));
+        let len = len0 + rate * self.now;
+        let t = if (rate < 0.0 && len <= self.eps) || len <= 16.0 * f64::EPSILON * (self.size + self.now) {
+            self.now // nothing left of it already
+        } else if rate < 0.0 {
+            -len0 / rate
+        } else {
+            return;
+        };
+        if t <= self.dist + self.eps {
+            self.heap.push(std::cmp::Reverse((y_key(t.max(self.now)), e, self.version[e])));
+        }
+    }
+    /// Edge b is now an open polyline's first edge, starting at c at offset t.
+    fn restart(&mut self, b: usize, c: V2, t: f64) {
+        self.start[b] = (self.onto(b, c, t) - self.nrm[b] * t, self.nrm[b]);
+        self.schedule(b);
+    }
+    /// Edge a is now an open polyline's last edge, ending at c at offset t.
+    fn reend(&mut self, a: usize, c: V2, t: f64) {
+        self.end = (self.onto(a, c, t) - self.nrm[a] * t, self.nrm[a]);
+        self.schedule(a);
+    }
+    /// Edges a and b have become neighbours, meeting at c at offset t.
+    fn join(&mut self, mut a: usize, mut b: usize, mut c: V2, t: f64) -> Option<()> {
+        loop {
+            if self.too_few() {
                 return None;
             }
-            // Closed outlines: positive = outward whatever the winding.
-            let n = pts.len();
-            let ccw = *closed && (0..n).map(|i| pts[i].cross(pts[(i + 1) % n])).sum::<f64>() > 0.0;
-            let d = if ccw { -d } else { d };
-            let off: Vec<(V2, V2)> = segs
-                .iter()
-                .map(|(a, b)| {
-                    let n = (*b - *a).norm().perp() * d;
-                    (*a + n, *b + n)
-                })
-                .collect();
-            let m = off.len();
-            let mut out = Vec::with_capacity(m + 1);
-            if *closed {
-                for i in 0..m {
-                    out.push(line_x(off[(i + m - 1) % m], off[i]).unwrap_or(off[i].0));
+            let (ua, ub) = (self.u[a], self.u[b]);
+            if ua.cross(ub).abs() > PARALLEL {
+                let w = self.miter(a, b);
+                self.start[b] = (self.meet(a, b, c, t, w), w);
+                self.schedule(a);
+                self.schedule(b);
+                return Some(());
+            }
+            if ua.dot(ub) > 0.0 {
+                // on one line: one edge
+                self.start[b] = self.start[a];
+                self.kill(a);
+                self.schedule(b);
+                return Some(());
+            }
+            // running back along each other from c: the shorter one goes
+            let pos = |p: (V2, V2)| p.0 + p.1 * t;
+            let (p, q) = (pos(self.start[a]), pos(self.stop(b)));
+            let (la, lb) = ((c - p).dot(ua), (q - c).dot(ub));
+            let (pa, nb) = (self.prev[a], self.next[b]);
+            if la > lb + self.eps {
+                self.kill(b);
+                if nb == NONE {
+                    self.reend(a, q, t);
+                    return Some(());
                 }
+                (b, c) = (nb, q);
+            } else if lb > la + self.eps {
+                self.kill(a);
+                if pa == NONE {
+                    self.restart(b, p, t);
+                    return Some(());
+                }
+                (a, c) = (pa, p);
             } else {
-                out.push(off[0].0);
-                for i in 1..m {
-                    out.push(line_x(off[i - 1], off[i]).unwrap_or(off[i].0));
-                }
-                out.push(off[m - 1].1);
-            }
-            // An inward offset larger than the shape turns edges around and
-            // gives an inverted outline: refuse it instead.
-            for (i, (a, b)) in segs.iter().enumerate() {
-                let (p, q) = (out[i], out[(i + 1) % out.len()]);
-                let d = *b - *a;
-                if (q - p).dot(d) <= 1e-9 * d.dot(d) {
+                self.kill(a);
+                self.kill(b);
+                if self.live == 0 || self.too_few() {
                     return None;
                 }
-            }
-            if *closed {
-                let area = |v: &[V2]| (0..v.len()).map(|i| v[i].cross(v[(i + 1) % v.len()])).sum::<f64>();
-                let (a0, a1) = (area(pts), area(&out));
-                if a1.abs() < 1e-12 || (a0 > 0.0) != (a1 > 0.0) {
-                    return None;
+                match (pa, nb) {
+                    (NONE, NONE) => return None,
+                    (NONE, nb) => {
+                        self.restart(nb, q, t);
+                        return Some(());
+                    }
+                    (pa, NONE) => {
+                        self.reend(pa, p, t);
+                        return Some(());
+                    }
+                    _ => (a, b, c) = (pa, nb, (p + q) * 0.5),
                 }
             }
-            Some(Shape::Poly { pts: out, closed: *closed })
         }
-        Shape::Text { .. } | Shape::Hatch { .. } | Shape::Dim { .. } | Shape::Solid(_) => None,
     }
 }
 
@@ -1461,6 +2121,34 @@ mod tests {
     }
 
     #[test]
+    fn translated_notch_area() {
+        for offset in [0.0, 1e6, 1e8] {
+            let pts = [(0.,0.), (10.,0.), (10.,10.), (5.01,10.), (5.01,9.), (4.99,9.), (4.99,10.), (0.,10.)]
+                .map(|(x, y)| v2(x + offset, y + offset)).to_vec();
+            let area = Shape::Poly { pts, closed: true }.area().unwrap();
+            assert!((area - 99.98).abs() <= 99.98e-6, "offset {offset}: {area}");
+        }
+    }
+
+    #[test]
+    fn translated_thin_hatch_keeps_its_area() {
+        let width = 1.0 / 262144.0;
+        for offset in [0.0, 1e6, 1e8] {
+            let ring = vec![v2(offset, offset), v2(offset + width, offset),
+                            v2(offset + width, offset + 1.), v2(offset, offset + 1.)];
+            assert_eq!(hatch_area(&[ring]), width, "offset {offset}");
+        }
+    }
+
+    #[test]
+    fn translated_ray_crossing() {
+        let x = 1e8_f64;
+        let next = f64::from_bits(x.to_bits() + 1);
+        let triangle = [v2(x, 0.), v2(next, 2.), v2(x - 1., 0.)];
+        assert!(point_in_poly(v2(x, 1.), &triangle));
+    }
+
+    #[test]
     fn self_crossing_hatch_areas_are_exact() {
         let m = pts(&[(8., 1.), (7., 9.), (1., 2.), (0., 9.), (8., 2.)]);
         assert!((hatch_area(std::slice::from_ref(&m)) - 24.140350877192983).abs() < 1e-9, "{}", hatch_area(&[m]));
@@ -1494,6 +2182,30 @@ mod tests {
             if case % 10 == 0 {
                 check_cover(&loops, &mut rng, &format!("case {case} {loops:?}"));
             }
+        }
+    }
+
+    /// Large hatches whose edges never cross fill at any angle: the sweep's
+    /// cost follows the vertices, not rows times live edges.
+    #[test]
+    fn big_crossing_free_hatches_fill_at_any_angle() {
+        // 800 concentric 64-gons (even-odd: alternate rings filled)
+        let rings: Vec<Vec<V2>> = (1..=800).map(|k| (0..64).map(|i| polar(k as f64, 360.0 * i as f64 / 64.0)).collect()).collect();
+        let want: f64 = rings.iter().enumerate().map(|(k, l)| if k % 2 == 0 { -1.0 } else { 1.0 } * shoelace(l).abs() * 0.5).sum();
+        // a 12000-point ground profile with a noisy top
+        let mut rng = Lcg(5);
+        let mut ground: Vec<V2> = (0..12000).map(|i| v2(i as f64 * 0.1, 10.0 + rng.next() * 5.0)).collect();
+        ground.extend([v2(1199.9, 0.0), v2(0.0, 0.0)]);
+        let ground = vec![ground];
+        let gwant = shoelace(&ground[0]).abs() * 0.5;
+        for deg in [0.0, 1.0, 37.0] {
+            let r = Affine::rotate(deg);
+            let turn = |ls: &[Vec<V2>]| -> Vec<Vec<V2>> { ls.iter().map(|l| l.iter().map(|&p| r.apply(p)).collect()).collect() };
+            let (rr, gg) = (turn(&rings), turn(&ground));
+            assert_eq!(hatch_error(&rr), None, "rings at {deg}");
+            assert!((hatch_area(&rr) - want.abs()).abs() < 1e-6 * want.abs(), "rings at {deg}: {} vs {want}", hatch_area(&rr));
+            assert_eq!(hatch_error(&gg), None, "ground at {deg}");
+            assert!((hatch_area(&gg) - gwant).abs() < 1e-6 * gwant, "ground at {deg}: {} vs {gwant}", hatch_area(&gg));
         }
     }
 
@@ -1537,6 +2249,12 @@ mod tests {
         assert!((text_width("W", 10.0) - 0.921 * 14.2).abs() < 1e-9);
         assert!((text_width("i", 10.0) - 0.237 * 14.2).abs() < 1e-9);
         assert!((text_width("12\n3", 1.0) - 2.0 * 0.564 * 1.42).abs() < 1e-9, "widest line");
+        // the CAD symbols DXF %%c / %%d / %%p decode to: 'Ø' 0.774, '°' 0.318, '±' 0.564 em
+        assert!((text_width("Ø°±", 10.0) - (774.0 + 318.0 + 564.0) / 1000.0 * 14.2).abs() < 1e-9);
+        assert!((text_width("a\tb", 10.0) - (0.509 + 0.228 + 0.583) * 14.2).abs() < 1e-9, "tab draws as a space");
+        // most combining marks sit on the letter before; the font sets U+0311 with an advance
+        assert!((text_width("a\u{301}b", 10.0) - (0.509 + 0.583) * 14.2).abs() < 1e-9);
+        assert!((text_width("a\u{311}b", 10.0) - (0.509 + 0.376 + 0.583) * 14.2).abs() < 1e-9);
         let t = Shape::Text { p: v2(0.0, 0.0), h: 10.0, rot: 0.0, s: "WIDE MEMO WWW".into() };
         let bb = t.bbox();
         assert!((bb.max.x - 123.5968).abs() < 1e-6, "{bb:?}");
@@ -1547,11 +2265,28 @@ mod tests {
     #[cfg(feature = "png")]
     #[test]
     fn text_width_table_matches_the_drawn_font() {
-        for c in ' '..='~' {
+        let extra = [
+            '\t', '\u{2013}', '\u{2014}', '\u{2026}', '\u{2019}', '\u{201c}', '\u{2022}', '\u{3a9}', '\u{3bc}', //
+            '\u{3c0}', '\u{221e}', '\u{2300}', '\u{2192}', '\u{4e2d}', '\u{1}', '\u{2003}', '\u{301}', '\u{200b}',
+            '\u{fe0f}', '\u{20dd}', '\u{e0041}', '\u{202e}', '\u{5b0}', '\u{34f}',
+        ];
+        // every control character, combining mark and invisible formatting character too
+        let marks = (0..=0x10ffff).filter_map(char::from_u32).filter(|&c| c.is_control() || combining(c) || ignorable(c));
+        // every character the font maps, and a spread of those it lacks
+        use skrifa::MetadataProvider;
+        let font = skrifa::FontRef::new(epaint_default_fonts::UBUNTU_LIGHT).unwrap();
+        let mapped: Vec<char> = font.charmap().mappings().filter_map(|(c, _)| char::from_u32(c)).collect();
+        assert!(mapped.len() > 1150, "{}", mapped.len());
+        let spread = (0..=0x10ffff).step_by(97).filter_map(char::from_u32);
+        for c in (' '..='~').chain('\u{a0}'..='\u{ff}').chain(extra).chain(marks).chain(mapped).chain(spread) {
             let s = c.to_string();
             let drawn = crate::png::text_width(&s, (TEXT_EM * 1000.0) as f32) as f64;
-            assert!((text_width(&s, 1000.0) - drawn).abs() < 2.0, "{c:?}: {} vs {drawn}", text_width(&s, 1000.0));
+            assert!((text_width(&s, 1000.0) - drawn).abs() < 0.01, "{c:?}: {} vs {drawn}", text_width(&s, 1000.0));
         }
+        // U+0100 'Ā' as the font sets it, not a digit's width; a CJK
+        // character it lacks as its half-em box
+        assert_eq!(advance('\u{100}'), 0.641);
+        assert_eq!(advance('\u{4e2d}'), 0.5);
     }
 
     #[test]
@@ -1581,6 +2316,285 @@ mod tests {
         let r = t.transform(&Affine::rotate_about(v2(0.0, 0.0), 90.0));
         let Shape::Text { p, rot, .. } = r else { panic!() };
         assert!((p - v2(-5.0, 5.0)).len() < 1e-9 && (rot - 90.0).abs() < 1e-9);
+    }
+
+    fn off_pts(xy: &[(f64, f64)], closed: bool, d: f64) -> Option<Vec<V2>> {
+        match offset(&Shape::Poly { pts: pts(xy), closed }, d)? {
+            Shape::Poly { pts, .. } => Some(pts),
+            s => panic!("{s:?}"),
+        }
+    }
+
+    /// Same outline, any starting vertex, within 1e-9.
+    fn same_loop(a: &[V2], b: &[V2]) -> bool {
+        a.len() == b.len() && (0..b.len()).any(|k| a.iter().enumerate().all(|(i, p)| p.dist(b[(i + k) % b.len()]) < 1e-9))
+    }
+
+    #[test]
+    fn offset_drops_edges_that_shrink_away() {
+        // outward: a notch narrower than 2d fills in, whatever its walls' heights
+        let u = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (7.0, 10.0), (7.0, 3.0), (3.0, 3.0), (3.0, 10.0), (0.0, 10.0)];
+        let sq = |a: f64, b: f64| pts(&[(a, a), (b, a), (b, b), (a, b)]);
+        assert!(same_loop(&off_pts(&u, true, 2.5).unwrap(), &sq(-2.5, 12.5)));
+        assert!(same_loop(&off_pts(&u, true, 1.0).unwrap(), &pts(&[(-1.0, -1.0), (11.0, -1.0), (11.0, 11.0), (6.0, 11.0), (6.0, 4.0), (4.0, 4.0), (4.0, 11.0), (-1.0, 11.0)])));
+        let lop = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (7.0, 10.0), (7.0, 3.0), (3.0, 3.0), (3.0, 8.0), (0.0, 8.0)];
+        let want = pts(&[(-2.5, -2.5), (12.5, -2.5), (12.5, 12.5), (4.5, 12.5), (4.5, 10.5), (-2.5, 10.5)]);
+        assert!(same_loop(&off_pts(&lop, true, 2.5).unwrap(), &want));
+        let rev: Vec<(f64, f64)> = lop.iter().rev().copied().collect();
+        assert!(same_loop(&off_pts(&rev, true, 2.5).unwrap().into_iter().rev().collect::<Vec<_>>(), &want), "either winding");
+        // inward: a chamfer smaller than the offset goes, leaving a square
+        let ch = [(0.0, 0.0), (10.0, 0.0), (10.0, 9.5), (9.5, 10.0), (0.0, 10.0)];
+        assert!(same_loop(&off_pts(&ch, true, -1.0).unwrap(), &sq(1.0, 9.0)));
+        // a 100x50 rectangle with r=2 corners in 8 segments, offset in by 3
+        let mut rr = Vec::new();
+        for (cx, cy, a0) in [(98.0, 2.0, -90.0), (98.0, 48.0, 0.0), (2.0, 48.0, 90.0), (2.0, 2.0, 180.0)] {
+            rr.extend((0..=8).map(|k| polar(2.0, a0 + 90.0 * k as f64 / 8.0) + v2(cx, cy)).map(|p| (p.x, p.y)));
+        }
+        let o = off_pts(&rr, true, -3.0).unwrap();
+        assert!(same_loop(&o, &pts(&[(3.0, 3.0), (97.0, 3.0), (97.0, 47.0), (3.0, 47.0)])), "{o:?}");
+        assert_eq!(off_pts(&rr, true, -1.5).unwrap().len(), rr.len(), "rounded corners kept while they fit");
+        // open polylines: a small dip or bump on the offset side closes up
+        let dip = [(0.0, 0.0), (5.0, 0.0), (5.0, -0.01), (5.01, -0.01), (5.01, 0.0), (10.0, 0.0)];
+        assert!(same_loop(&off_pts(&dip, false, 1.0).unwrap(), &pts(&[(0.0, 1.0), (10.0, 1.0)])));
+        let bump = [(0.0, 0.0), (10.0, 0.0), (10.0, 1.0), (11.0, 1.0), (11.0, 0.0), (20.0, 0.0)];
+        assert!(same_loop(&off_pts(&bump, false, -0.6).unwrap(), &pts(&[(0.0, -0.6), (20.0, -0.6)])));
+        // an L offset into its corner keeps what is left, until nothing is
+        let l = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)];
+        assert!(same_loop(&off_pts(&l, false, 9.0).unwrap(), &pts(&[(0.0, 9.0), (1.0, 9.0), (1.0, 10.0)])));
+        assert_eq!(off_pts(&l, false, 15.0), None);
+        assert_eq!(off_pts(&l, false, 20.0), None);
+        // a first edge that shrinks away: the offset starts where it vanished
+        let hook = [(0.0, 0.0), (0.3, 0.0), (0.3, 0.3), (10.0, 0.3)];
+        assert!(same_loop(&off_pts(&hook, false, 1.0).unwrap(), &pts(&[(-0.7, 0.3), (-0.7, 1.3), (10.0, 1.3)])));
+        // whole outlines still vanish or invert
+        let s10 = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
+        assert_eq!(off_pts(&s10, true, -5.0), None);
+        assert_eq!(off_pts(&s10, true, -6.0), None);
+        assert!(same_loop(&off_pts(&s10, true, -4.9).unwrap(), &sq(4.9, 5.1)));
+        assert_eq!(off_pts(&[(0.0, 0.0), (10.0, 0.0), (5.0, 8.0)], true, -4.0), None);
+        // collinear points are kept, and a zero-width spike is no edge
+        assert_eq!(off_pts(&[(0.0, 0.0), (5.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)], true, 1.0).unwrap().len(), 5);
+        let spike = [(0.0, 0.0), (10.0, 0.0), (10.0, 5.0), (15.0, 5.0), (10.0, 5.0), (10.0, 10.0), (0.0, 10.0)];
+        assert!(same_loop(&off_pts(&spike, true, -1.0).unwrap(), &pts(&[(1.0, 1.0), (9.0, 1.0), (9.0, 5.0), (9.0, 9.0), (1.0, 9.0)])));
+    }
+
+    /// Inward offsets of convex outlines, however many edges collapse on the
+    /// way, are the intersection of the shifted half-planes.
+    #[test]
+    fn inward_offsets_of_convex_outlines_match_clipping() {
+        let mut rng = Lcg(7);
+        for case in 0..300 {
+            // a convex polygon: sorted random angles on an ellipse, some edges tiny
+            let n = 3 + rng.int(40) as usize;
+            let mut angs: Vec<f64> = (0..n).map(|_| rng.next() * 360.0).collect();
+            angs.sort_by(f64::total_cmp);
+            angs.dedup_by(|a, b| (*a - *b).abs() < 1e-3);
+            if angs.len() < 3 {
+                continue;
+            }
+            let (rx, ry) = (5.0 + rng.next() * 20.0, 5.0 + rng.next() * 20.0);
+            let poly: Vec<V2> = angs.iter().map(|&a| v2(rx * a.to_radians().cos(), ry * a.to_radians().sin())).collect();
+            let d = rng.next() * rx.min(ry) * 1.1;
+            // clip a big square by every edge's shifted half-plane
+            let mut clip = vec![v2(-1e3, -1e3), v2(1e3, -1e3), v2(1e3, 1e3), v2(-1e3, 1e3)];
+            for (a, b) in poly_segs(&poly, true) {
+                let nrm = (b - a).norm().perp();
+                let side = |p: V2| (p - a).dot(nrm) - d;
+                let mut next = Vec::new();
+                for i in 0..clip.len() {
+                    let (p, q) = (clip[i], clip[(i + 1) % clip.len()]);
+                    let (sp, sq) = (side(p), side(q));
+                    if sp >= 0.0 {
+                        next.push(p);
+                    }
+                    if (sp >= 0.0) != (sq >= 0.0) {
+                        next.push(p.lerp(q, sp / (sp - sq)));
+                    }
+                }
+                clip = next;
+                if clip.len() < 3 {
+                    break;
+                }
+            }
+            let want = if clip.len() < 3 { 0.0 } else { shoelace(&clip).abs() * 0.5 };
+            let xy: Vec<(f64, f64)> = poly.iter().map(|p| (p.x, p.y)).collect();
+            match off_pts(&xy, true, -d) {
+                Some(o) => {
+                    let got = shoelace(&o) * 0.5;
+                    assert!((got - want).abs() < 1e-6 * (1.0 + want), "case {case}: area {got} vs {want}");
+                    for w in poly_segs(&o, true) {
+                        assert!((w.1 - w.0).len() > 1e-9, "case {case}: zero-length edge left");
+                    }
+                }
+                None => assert!(want < 1e-6 * rx * ry, "case {case}: refused, but {want} is left"),
+            }
+        }
+    }
+
+    /// Any polyline, however tangled, offsets to finite points or to None,
+    /// and a closed result keeps the outline's winding.
+    #[test]
+    fn offsets_of_random_polylines_stay_finite() {
+        let mut rng = Lcg(11);
+        for case in 0..2000 {
+            let n = 2 + rng.int(30) as usize;
+            // a coarse grid: plenty of repeated points, spikes and collinear runs
+            let s = [10.0, 0.25, 1e3][case % 3];
+            let xy: Vec<(f64, f64)> = (0..n).map(|_| (rng.int(9) * s, rng.int(9) * s)).collect();
+            let closed = case % 2 == 0;
+            let d = (rng.next() - 0.5) * 3.0 * s;
+            if let Some(o) = off_pts(&xy, closed, d) {
+                assert!(o.iter().all(|p| p.x.is_finite() && p.y.is_finite()), "case {case}: {xy:?} by {d}: {o:?}");
+                if closed {
+                    let a0 = shoelace(&pts(&xy));
+                    assert!(o.len() >= 3 && (a0 > 0.0) == (shoelace(&o) > 0.0), "case {case}");
+                }
+            }
+        }
+    }
+
+    /// An outline far from the origin offsets like the same outline at it.
+    #[test]
+    fn offsets_far_from_the_origin_match_the_same_outline_at_it() {
+        let both = |xy: &[(f64, f64)], o: V2, closed: bool, d: f64| {
+            let far: Vec<(f64, f64)> = xy.iter().map(|&(x, y)| (x + o.x, y + o.y)).collect();
+            let (a, b) = (off_pts(xy, closed, d).unwrap(), off_pts(&far, closed, d).unwrap());
+            assert_eq!(a.len(), b.len(), "{a:?} vs {b:?}");
+            assert!(a.iter().zip(&b).all(|(p, q)| (*p + o).dist(*q) < 1e-6), "{a:?} vs {b:?}");
+            a
+        };
+        // each edge of `o` lies |d| from the line of the same edge of `xy`
+        let parallel = |xy: &[(f64, f64)], o: &[V2], closed: bool, d: f64| {
+            for ((a, b), (p, q)) in poly_segs(&pts(xy), closed).into_iter().zip(poly_segs(o, closed)) {
+                let n = (b - a).norm().perp();
+                for r in [p, q] {
+                    assert!(((r - a).dot(n).abs() - d.abs()).abs() < 1e-9, "{xy:?} by {d}: {o:?}");
+                }
+            }
+        };
+        // a 10 x 10 outline with a 0.0028 chamfer, at UTM coordinates
+        let ch = [(0.0, 0.0), (10.0, 0.0), (10.002, 0.002), (10.002, 10.0), (0.0, 10.0)];
+        for d in [1e-4, -1e-4] {
+            let o = both(&ch, v2(500000.0, 5000000.0), true, d);
+            assert_eq!(o.len(), 5, "chamfer kept: {o:?}");
+            parallel(&ch, &o, true, d);
+            assert_eq!(shoelace(&o) > shoelace(&pts(&ch)), d > 0.0);
+        }
+        let far: Vec<(f64, f64)> = ch.iter().map(|&(x, y)| (x + 500000.0, y + 5000000.0)).collect();
+        let o = off_pts(&far, true, 1e-4).unwrap();
+        assert!(shoelace(&o) * 0.5 > 100.0239 && shoelace(&o) * 0.5 < 100.024, "{}", shoelace(&o) * 0.5);
+        // an open polyline with a chamfer at 1e8
+        let op = [(0.0, 0.0), (10.0, 0.0), (10.05, 0.05), (10.05, 10.0)];
+        let o = both(&op, v2(1e8, 1e8), false, 1e-3);
+        assert_eq!(o.len(), 4, "{o:?}");
+        parallel(&op, &o, false, 1e-3);
+        // other outlines, well away from the origin
+        let u = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (7.0, 10.0), (7.0, 3.0), (3.0, 3.0), (3.0, 10.0), (0.0, 10.0)];
+        for d in [2.5, 1.0, -1.0] {
+            both(&u, v2(3e6, -7e6), true, d);
+        }
+        both(&[(0.0, 0.0), (0.3, 0.0), (0.3, 0.3), (10.0, 0.3)], v2(-4e7, 2e5), false, 1.0);
+        // an offset far bigger than the outline's short sides
+        let thin = [(0.0, 0.0), (100.0, 0.0), (100.0, 1e-5), (0.0, 1e-5)];
+        let o = off_pts(&thin, true, 20000.0).unwrap();
+        assert!(same_loop(&o, &pts(&[(-2e4, -2e4), (20100.0, -2e4), (20100.0, 20000.00001), (-2e4, 20000.00001)])), "{o:?}");
+        let o = off_pts(&thin, false, -20000.0).unwrap();
+        assert!(same_loop(&o, &pts(&[(0.0, -2e4), (20100.0, -2e4), (20100.0, 20000.00001), (0.0, 20000.00001)])), "{o:?}");
+    }
+
+    /// Turns a hair short of straight back mitre out to finite points.
+    #[test]
+    fn hairpin_turns_offset_to_their_mitres() {
+        for (tip, x) in [(3e-8, 10.0 + 2.0 / 3e-9), (1e-7, 10.0 + 2e8)] {
+            let o = off_pts(&[(0.0, 0.0), (10.0, 0.0), (0.0, tip)], false, -1.0).unwrap();
+            assert_eq!(o.len(), 3, "{o:?}");
+            assert!(o[0].dist(v2(0.0, -1.0)) < 1e-9 && (o[1].x / x - 1.0).abs() < 1e-9 && (o[1].y + 1.0).abs() < 1e-9, "{o:?}");
+            assert!(o[2].dist(v2(0.0, 1.0)) < 1e-6, "{o:?}");
+        }
+        for (xy, closed, d) in [
+            (&[(0.0, 0.0), (10.0, 0.0), (0.0, 1e-7)][..], false, 1.0),
+            (&[(0.0, 5.0), (0.0, 0.0), (10.0, 0.0), (0.0, 1e-7), (-5.0, 0.0)][..], true, 1.0),
+            (&[(0.0, 5.0), (0.0, 0.0), (10.0, 0.0), (0.0, 1e-7), (-5.0, 0.0)][..], true, -0.5),
+        ] {
+            if let Some(o) = offset_poly(&pts(xy), closed, d) {
+                assert!(o.iter().all(|p| p.x.is_finite() && p.y.is_finite()), "{xy:?} by {d}: {o:?}");
+            }
+        }
+    }
+
+    /// Polylines full of turns close to straight back, anywhere and at any
+    /// size, offset to finite points or to nothing.
+    #[test]
+    fn offsets_of_sharp_turns_stay_finite() {
+        for seed in 0..4 {
+            let mut rng = Lcg(1000 + seed);
+            for case in 0..5000 {
+                let s = 10f64.powf(rng.next() * 8.0 - 4.0);
+                let o = v2(rng.next() - 0.5, rng.next() - 0.5) * [0.0, 1e3, 1e6, 1e8][case % 4];
+                let n = 3 + rng.int(6) as usize;
+                let (mut p, mut a) = (o, rng.next() * std::f64::consts::TAU);
+                let mut v = vec![p];
+                for _ in 1..n {
+                    p = p + v2(a.cos(), a.sin()) * (s * (0.05 + rng.next()));
+                    v.push(p);
+                    // mostly a turn 1e-11..1e-5 rad short of straight back
+                    let th = if rng.next() < 0.25 { rng.next() * 3.0 } else { 10f64.powf(-5.0 - rng.next() * 6.0) };
+                    a += std::f64::consts::PI - th * if rng.next() < 0.5 { 1.0 } else { -1.0 };
+                }
+                let closed = case % 3 == 0;
+                let d = (rng.next() - 0.5) * 4.0 * s;
+                if let Some(r) = offset_poly(&v, closed, d) {
+                    assert!(r.iter().all(|p| p.x.is_finite() && p.y.is_finite()), "seed {seed} case {case}: {v:?} by {d}: {r:?}");
+                }
+                if let Some(Shape::Poly { pts, .. }) = offset(&Shape::Poly { pts: v.clone(), closed }, d) {
+                    assert!(pts.iter().all(|p| p.x.is_finite() && p.y.is_finite()));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn quarter_turns_are_exact() {
+        let p = v2(0.1, 2.7);
+        for k in -9..=9 {
+            let deg = 90.0 * k as f64;
+            let r = Affine::rotate(deg);
+            assert_eq!(Affine::rotate(-deg).apply(r.apply(p)), p, "{deg}");
+            let c = v2(12.5, -3.0);
+            let q = v2(7.25, 1.5);
+            assert_eq!(Affine::rotate_about(c, -deg).apply(Affine::rotate_about(c, deg).apply(q)), q, "{deg}");
+        }
+        assert_eq!(Affine::rotate(90.0).apply(v2(1.0, 0.0)), v2(0.0, 1.0));
+        assert_eq!(Affine::rotate(-270.0).apply(v2(1.0, 0.0)), v2(0.0, 1.0));
+        assert_eq!(Affine::rotate(180.0).apply(v2(1.0, 2.0)), v2(-1.0, -2.0));
+        // other angles are unchanged
+        let r = Affine::rotate(30.0);
+        assert!((r.a - 30f64.to_radians().cos()).abs() < 1e-15 && (r.c - 0.5).abs() < 1e-15);
+    }
+
+    #[test]
+    fn stretched_text_turns_with_its_baseline() {
+        // a block inserted with x scale 2, y scale 1 and rotation 90
+        let t = Shape::Text { p: v2(0.0, 0.0), h: 1.0, rot: 0.0, s: "ABC".into() };
+        let ins = Affine::scale_xy(2.0, 1.0).then(&Affine::rotate(90.0)).then(&Affine::translate(v2(100.0, 100.0)));
+        let Shape::Text { p, rot, h, .. } = t.transform(&ins) else { panic!() };
+        assert!((p - v2(100.0, 100.0)).len() < 1e-9 && (rot - 90.0).abs() < 1e-9, "{p:?} {rot}");
+        assert!((h - 2f64.sqrt()).abs() < 1e-9);
+        // slanted text under a stretch follows the image of its baseline
+        let t = Shape::Text { p: v2(1.0, 1.0), h: 1.0, rot: 45.0, s: "A".into() };
+        let Shape::Text { p, rot, .. } = t.transform(&Affine::scale_xy(1.0, 3.0)) else { panic!() };
+        assert!((p - v2(1.0, 3.0)).len() < 1e-9 && (rot - 3f64.atan().to_degrees()).abs() < 1e-9, "{p:?} {rot}");
+        // a stretch that also mirrors keeps the text readable on the image of its box
+        let m = Affine::scale_xy(-2.0, 1.0);
+        let t = Shape::Text { p: v2(5.0, 0.0), h: 1.0, rot: 0.0, s: "AB".into() };
+        let c = |s: &Shape| {
+            let k = s.text_corners().unwrap();
+            (k[0] + k[2]) * 0.5
+        };
+        let r = t.transform(&m);
+        let Shape::Text { rot, .. } = r else { panic!() };
+        assert_eq!(rot, 0.0);
+        assert!((c(&r) - m.apply(c(&t))).len() < 1e-9);
     }
 
     #[test]

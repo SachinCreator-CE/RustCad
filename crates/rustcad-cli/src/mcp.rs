@@ -12,7 +12,8 @@
 //! edits saved by that window are picked up before the next call. The server
 //! works in FILE's folder, so relative paths (export, SAVE, EXPORT, IMPORT)
 //! land next to the drawing whatever folder the client started it in.
-//! Arguments of the wrong type are refused with an error, never defaulted.
+//! Arguments of the wrong type, and keys a tool does not take, are refused
+//! with an error, never defaulted or ignored.
 //!
 //! Wire format: JSON-RPC 2.0, one message per line. Only replies go to
 //! stdout (logs go to stderr); every request gets exactly one reply and
@@ -35,10 +36,7 @@ Batch many statements per call. Name things (=name) and select by #name: names s
 Look at an image only when you need to (view costs image tokens).";
 
 /// What `inspect` runs: the query commands, and LA alone (which lists layers).
-const QUERIES: &str = "LS BB INFO AREA D ID INT LA HELP";
-
-/// What `export` writes, by extension.
-const FORMATS: [&str; 6] = ["rcad", "dxf", "svg", "png", "stl", "obj"];
+const QUERIES: &str = "LS LS! BB INFO AREA D ID INT LA HELP";
 
 fn b64(data: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -61,13 +59,31 @@ fn stamp(p: &Path) -> Stamp {
     Some((m.modified().ok()?, m.len()))
 }
 
+/// The file an autosave of `path` lands in: symlinks in the last component
+/// are followed (a dangling one names the file to create), as
+/// io::write_atomic resolves them.
+fn save_target(path: &Path) -> PathBuf {
+    let mut p = path.to_path_buf();
+    // the OS resolved `path` (enter_folder checks), so the chain is short
+    for _ in 0..64 {
+        match std::fs::symlink_metadata(&p) {
+            Ok(m) if m.file_type().is_symlink() => match std::fs::read_link(&p) {
+                Ok(to) => p = p.parent().map(|d| d.join(&to)).unwrap_or(to),
+                Err(_) => break,
+            },
+            _ => break,
+        }
+    }
+    p
+}
+
 pub fn tools() -> Value {
     const VIEWS: [&str; 4] = ["auto", "plan", "iso", "four"];
     let insp = json!({
         "q": { "type": "string", "description": format!("queries: {QUERIES} (default INFO, or none with an image)") },
         "view": { "type": "string", "enum": VIEWS, "description": "four = top, front, right + iso; auto = four if there are solids, else plan" },
-        "dims": { "type": "boolean", "description": "overall dimensions (none on iso)" },
-        "w": { "type": "integer", "description": "px 64..2048, default 1000" },
+        "dims": { "type": "boolean", "description": "overall dimensions (none on iso; a plan with its own DIMs shows just those)" },
+        "w": { "type": "integer", "description": "px 64..2048 (larger is scaled down, shape kept), default 1000" },
         "h": { "type": "integer", "description": "px 64..2048, default 3/4 of w" }
     });
     // the image options again, described once (in inspect)
@@ -75,30 +91,30 @@ pub fn tools() -> Value {
         "path": { "type": "string", "description": "absolute, or relative to the drawing's folder, e.g. part.stl" },
         "view": { "type": "string", "enum": VIEWS, "description": ".png only, as in inspect" },
         "dims": { "type": "boolean", "description": ".png only, as in inspect" },
-        "w": { "type": "integer", "description": ".png px, default 1600" },
-        "h": { "type": "integer", "description": "px, default 3/4 of w" }
+        "w": { "type": "integer", "description": ".png px 64..2048 as in inspect, default 1600" },
+        "h": { "type": "integer", "description": "px 64..2048, default 3/4 of w" }
     });
     json!({ "tools": [
         {
             "name": "eval",
             "description": "Run RustCAD statements (; or newline separated), e.g. `BOX 0,0 100,60 10 =plate; CYL 50,30 8 12 -1 =hole; SUB #plate #hole`. Each is one undo step; stops at the first error, keeping earlier ones. Reply: +ids created ~changed -erased ! error. Language: server instructions or inspect q=HELP.",
-            "inputSchema": { "type": "object", "properties": { "cmds": { "type": "string" } }, "required": ["cmds"] }
+            "inputSchema": { "type": "object", "properties": { "cmds": { "type": "string" } }, "required": ["cmds"], "additionalProperties": false }
         },
         {
             "name": "tx",
             "description": "Run statements as one all-or-nothing undo step: if any fails, none applies. dry=true checks them and applies nothing. No file commands, U or REDO.",
-            "inputSchema": { "type": "object", "properties": { "cmds": { "type": "string" }, "dry": { "type": "boolean" } }, "required": ["cmds"] }
+            "inputSchema": { "type": "object", "properties": { "cmds": { "type": "string" }, "dry": { "type": "boolean" } }, "required": ["cmds"], "additionalProperties": false }
         },
         {
             "name": "inspect",
             "description": "Read-only: run queries (q) and/or render a PNG (give view, dims, w or h). Never changes the drawing.",
-            "inputSchema": { "type": "object", "properties": insp },
+            "inputSchema": { "type": "object", "properties": insp, "additionalProperties": false },
             "annotations": { "readOnlyHint": true }
         },
         {
             "name": "export",
             "description": "Write the drawing to a file, format by extension: .rcad .dxf .svg .png, or .stl .obj (solids only).",
-            "inputSchema": { "type": "object", "properties": exp, "required": ["path"] }
+            "inputSchema": { "type": "object", "properties": exp, "required": ["path"], "additionalProperties": false }
         }
     ]})
 }
@@ -128,6 +144,12 @@ fn error(id: Value, code: i64, message: String) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
 }
 
+/// A JSON value as quoted in a reply, shortened.
+fn short(v: &Value) -> String {
+    let v = v.to_string();
+    if v.chars().count() > 40 { v.chars().take(37).chain("...".chars()).collect() } else { v }
+}
+
 /// An optional tool argument: `None` when absent (or null), the value when
 /// it has the right type, and otherwise an error naming the argument. A
 /// wrong type is refused, never read as the default: `dry: "true"` taken
@@ -135,27 +157,33 @@ fn error(id: Value, code: i64, message: String) -> Value {
 fn opt<'a, T>(args: &'a Value, k: &str, ty: &str, get: impl Fn(&'a Value) -> Option<T>) -> Result<Option<T>, String> {
     match &args[k] {
         Value::Null => Ok(None),
-        v => get(v).map(Some).ok_or_else(|| {
-            let v = v.to_string();
-            let v = if v.chars().count() > 40 { v.chars().take(37).chain("...".chars()).collect() } else { v };
-            format!("'{k}' must be {ty}, not {v}")
-        }),
+        v => get(v).map(Some).ok_or_else(|| format!("'{k}' must be {ty}, not {}", short(v))),
     }
 }
 
 const BOOL: &str = "true or false";
 
+/// The largest image side, in px: inspect sends its images inline.
+const MAX_PX: f64 = 2048.0;
+
 /// Image options shared by inspect and export; `w0` is the default width.
-fn image_opts(args: &Value, w0: u32) -> Result<(View, bool, u32, u32), String> {
+/// Returns view, dims, width, height, and whether the size asked for was
+/// out of range: a side over the cap scales both down, keeping the shape,
+/// and a side under 64 px is raised to 64.
+fn image_opts(args: &Value, w0: u32) -> Result<(View, bool, u32, u32, bool), String> {
     let view = match &args["view"] {
         Value::Null => View::Auto,
         Value::String(v) => View::parse(v).ok_or(format!("view '{v}': use auto plan iso four"))?,
         v => return Err(format!("view {v}: use auto plan iso four")),
     };
-    let px = |k: &str| opt(args, k, "a number of pixels (64..2048)", Value::as_f64).map(|v| v.map(|v| v.round().clamp(64.0, 2048.0) as u32));
-    let w = px("w")?.unwrap_or(w0);
-    let h = px("h")?.unwrap_or((w * 3 / 4).max(64));
-    Ok((view, opt(args, "dims", BOOL, Value::as_bool)?.unwrap_or(false), w, h))
+    let px = |k: &str| opt(args, k, "a number of pixels (64..2048)", Value::as_f64).map(|v| v.map(f64::round));
+    let w = px("w")?.unwrap_or(w0 as f64);
+    let h = px("h")?.unwrap_or((w * 0.75).floor());
+    let s = if w.max(h) > MAX_PX { MAX_PX / w.max(h) } else { 1.0 };
+    let fit = |v: f64| (v * s).round().clamp(64.0, MAX_PX);
+    let (wf, hf) = (fit(w), fit(h));
+    let capped = s < 1.0 || wf != w || hf != h;
+    Ok((view, opt(args, "dims", BOOL, Value::as_bool)?.unwrap_or(false), wf as u32, hf as u32, capped))
 }
 
 /// The first statement of `src` whose command word (upper case) and token
@@ -172,7 +200,7 @@ fn find_statement(src: &str, pick: impl Fn(&str, usize) -> bool) -> Option<Strin
 /// The first statement of `q` that is not a query, if any.
 fn not_a_query(q: &str) -> Option<String> {
     find_statement(q, |head, n| {
-        let query = matches!(head, "LS" | "LIST" | "BB" | "BBOX" | "INFO" | "D" | "DIST" | "AREA" | "ID" | "INT" | "ISECT" | "HELP" | "?");
+        let query = matches!(head, "LS" | "LIST" | "LS!" | "LIST!" | "BB" | "BBOX" | "INFO" | "D" | "DIST" | "AREA" | "ID" | "INT" | "ISECT" | "HELP" | "?");
         !(query || matches!(head, "LA" | "LAYER") && n == 1)
     })
 }
@@ -203,7 +231,7 @@ fn inspect(doc: &mut Doc, args: &Value, legacy: bool) -> Value {
         err = !out.ok;
         content.push(json!({ "type": "text", "text": if out.text.is_empty() { "ok".to_string() } else { out.text } }));
     }
-    if let Some((v, d, w, h)) = image {
+    if let Some((v, d, w, h, _)) = image {
         match rustcad_core::png::render(doc, w, h, v, d) {
             Ok(png) => content.push(json!({ "type": "image", "data": b64(&png), "mimeType": "image/png" })),
             Err(e) => {
@@ -223,12 +251,11 @@ fn export(doc: &Doc, args: &Value, dir: &Path) -> Value {
     };
     // absolute, so replies and errors say where the file went (or did not)
     let path = dir.join(p);
-    let ext = io::ext(&path);
-    if !FORMATS.contains(&ext.as_str()) {
-        let what = if ext.is_empty() { "a file without extension".to_string() } else { format!(".{ext}") };
-        return text(format!("! can't write {what}: use .rcad .dxf .svg .png .stl .obj"), true);
-    }
-    let (view, dims, w, h) = match image_opts(args, 1600) {
+    let ext = match io::format_of(&path) {
+        Ok(ext) => ext,
+        Err(e) => return text(format!("! {e}"), true),
+    };
+    let (view, dims, w, h, capped) = match image_opts(args, 1600) {
         Ok(o) => o,
         Err(e) => return text(format!("! {e}; nothing written"), true),
     };
@@ -238,14 +265,46 @@ fn export(doc: &Doc, args: &Value, dir: &Path) -> Value {
         io::save(doc, &path).map(drop)
     };
     match r {
+        // say so when the picture is not the size asked for
+        Ok(()) if ext == "png" && capped => text(format!("saved {} ({w}x{h} px: sides are 64..2048)", path.display()), false),
         Ok(()) => text(format!("saved {}", path.display()), false),
         Err(e) => text(format!("! {e}"), true),
+    }
+}
+
+/// Refuse arguments that are not an object, and keys the tool does not
+/// take: ignored, a misspelled `dryRun` would commit what was meant as a
+/// check, and a misspelled query would quietly answer INFO instead.
+fn check_keys(name: &str, args: &Value) -> Result<(), String> {
+    // the old names take what the new ones do
+    let tool = match name {
+        "cad" => "eval",
+        "cad_view" => "inspect",
+        n => n,
+    };
+    let list = tools();
+    let Some(props) = list["tools"].as_array().into_iter().flatten().find(|t| t["name"] == tool).and_then(|t| t["inputSchema"]["properties"].as_object()) else {
+        return Ok(());
+    };
+    let keys = props.keys().map(String::as_str).collect::<Vec<_>>().join(", ");
+    match args {
+        Value::Null => Ok(()),
+        Value::Object(o) => match o.keys().find(|k| !props.contains_key(*k) && !(tool == "eval" && *k == "dry")) {
+            // eval's dry is refused below with a pointer to tx
+            Some(k) => Err(format!("unknown argument '{k}' ({name} takes {keys})")),
+            None => Ok(()),
+        },
+        v => Err(format!("arguments must be an object ({name} takes {keys}), not {}", short(v))),
     }
 }
 
 /// Run one tool on the drawing, whose folder is `dir`; returns the result
 /// and whether the drawing changed.
 fn call(doc: &mut Doc, name: &str, args: &Value, dir: &Path) -> (Value, bool) {
+    if let Err(e) = check_keys(name, args) {
+        let what = if name == "export" { "nothing written" } else { "nothing ran" };
+        return (text(format!("! {e}; {what}"), true), false);
+    }
     match name {
         // cad and cad_view are what older clients of this server call eval and inspect
         "eval" | "cad" | "tx" => {
@@ -320,7 +379,9 @@ impl Server {
             (Some(dir), Some(name)) => dir.join(name),
             _ => path,
         };
-        let doc = if path.exists() {
+        // only "not found" starts a new drawing: a file that exists but
+        // can't be reached must not be taken for an empty one
+        let doc = if io::present(&path)? {
             let (d, rep) = io::load(&path)?;
             if !rep.is_empty() {
                 eprintln!("rustcad mcp: {}: {rep}", path.display());
@@ -342,21 +403,46 @@ impl Server {
     /// Make the drawing's folder the working directory, so the file
     /// commands run through eval (SAVE, EXPORT, IMPORT) resolve relative
     /// paths there, as export does: MCP clients start servers in any folder,
-    /// often a read-only `/`. Refuses a folder that cannot be written,
-    /// where no change could ever be saved.
+    /// often a read-only `/`. Refuses to serve where no change could ever be
+    /// saved: checks what the autosave (io::write_atomic) writes, which
+    /// follows a symlinked drawing to its target, so the folder that must be
+    /// writable is the target's, and an existing target must be writable too.
     fn enter_folder(&self) -> Result<(), String> {
-        let dir = self.dir();
-        let fail = |e: std::io::Error| {
+        // a path the OS can't resolve (a link loop, a folder that may not be
+        // searched) is never saved to
+        match std::fs::metadata(&self.path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("{}: {e}", self.path.display())),
+            _ => {}
+        }
+        let target = save_target(&self.path);
+        let save_dir = target.parent().unwrap_or(Path::new("/"));
+        let fail = |dir: &Path, e: std::io::Error| {
             format!(
                 "{}: can't save the drawing in this folder ({e}); serve a FILE.rcad in a writable folder, \
                  given as an absolute path (an MCP client may start the server in any folder)",
                 dir.display()
             )
         };
-        let probe = dir.join(format!(".rustcad-mcp-{}.probe", std::process::id()));
-        std::fs::File::create_new(&probe).map_err(fail)?;
+        let probe = save_dir.join(format!(".rustcad-mcp-{}.probe", std::process::id()));
+        std::fs::File::create_new(&probe).map_err(|e| fail(save_dir, e))?;
         let _ = std::fs::remove_file(&probe);
-        std::env::set_current_dir(dir).map_err(fail)
+        if let Ok(m) = std::fs::metadata(&target) {
+            // the same test write_atomic makes; opening without truncate
+            // changes nothing
+            let denied = match std::fs::OpenOptions::new().write(true).open(&target) {
+                Ok(_) => false,
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => true,
+                Err(e) => return Err(format!("{}: {e}", self.path.display())),
+            };
+            if m.is_file() && (denied || m.permissions().readonly()) {
+                let shown = if target == self.path { String::new() } else { format!(" (via the link to {})", target.display()) };
+                return Err(format!(
+                    "{}: file is read-only{shown}, so no change could be saved; make it writable or serve another FILE.rcad",
+                    self.path.display()
+                ));
+            }
+        }
+        std::env::set_current_dir(self.dir()).map_err(|e| fail(self.dir(), e))
     }
 
     /// Handle one line of input; returns the reply to send, if one is due.
@@ -452,7 +538,7 @@ impl Server {
         if self.doc.is_dirty() {
             return Some(format!("! {f} changed on disk, but this session has unsaved changes (autosave failed); kept them, the next save overwrites the file"));
         }
-        match io::load(&self.path) {
+        match io::load_unnamed(&self.path) {
             // our own save touched again, or no real change: keep the ids
             Ok((d, _)) if io::to_rcad(&d) == io::to_rcad(&self.doc) => None,
             Ok((d, _)) => {
@@ -649,7 +735,7 @@ mod tests {
         t.call("eval", json!({ "cmds": "BOX 0,0 10,10 5 =b" }));
         let dir = t.dir.canonicalize().unwrap();
         for f in ["rel.svg", "rel.stl", "rel.png"] {
-            let r = t.call("export", json!({ "path": f, "w": 64 }));
+            let r = t.call("export", json!({ "path": f, "w": 100 }));
             assert_eq!((failed(&r), txt(&r)), (false, format!("saved {}", dir.join(f).display())), "{f}");
             assert!(t.dir.join(f).exists() && !Path::new(f).exists(), "{f} is next to the drawing");
         }
@@ -710,6 +796,67 @@ mod tests {
     }
 
     #[test]
+    fn unknown_keys_and_non_object_arguments_are_refused_and_nothing_runs() {
+        // ignored, a misspelled dry flag committed what was meant as a check,
+        // and a misspelled query quietly answered INFO
+        let mut t = T::new("keys");
+        t.call("eval", json!({ "cmds": "BOX 0,0 10,10 5 =b" }));
+        let (disk, st) = (t.disk(), stamp(&t.file()));
+        let bad = [
+            ("tx", json!({ "cmds": "E #b", "dryRun": true }), "! unknown argument 'dryRun' (tx takes cmds, dry); nothing ran"),
+            ("tx", json!({ "cmds": "E #b", "dry_run": true }), "! unknown argument 'dry_run' (tx takes cmds, dry); nothing ran"),
+            ("eval", json!({ "cmds": "E #b", "dryrun": true }), "! unknown argument 'dryrun' (eval takes cmds); nothing ran"),
+            ("cad", json!({ "cmds": "E #b", "x": 1 }), "! unknown argument 'x' (cad takes cmds); nothing ran"),
+            ("inspect", json!({ "query": "LS #nope" }), "! unknown argument 'query' (inspect takes dims, h, q, view, w); nothing ran"),
+            ("cad_view", json!({ "w": 64, "width": 64 }), "! unknown argument 'width' (cad_view takes dims, h, q, view, w); nothing ran"),
+            ("inspect", json!("LS #b"), "! arguments must be an object (inspect takes dims, h, q, view, w), not \"LS #b\"; nothing ran"),
+            ("inspect", json!(["LS"]), "! arguments must be an object (inspect takes dims, h, q, view, w), not [\"LS\"]; nothing ran"),
+            ("tx", json!("E #b"), "! arguments must be an object (tx takes cmds, dry), not \"E #b\"; nothing ran"),
+            ("eval", json!(5), "! arguments must be an object (eval takes cmds), not 5; nothing ran"),
+            ("export", json!({ "path": "o.png", "width": 200 }), "! unknown argument 'width' (export takes dims, h, path, view, w); nothing written"),
+            ("export", json!("o.png"), "! arguments must be an object (export takes dims, h, path, view, w), not \"o.png\"; nothing written"),
+        ];
+        for (tool, args, msg) in bad {
+            let r = t.call(tool, args.clone());
+            assert_eq!((failed(&r), txt(&r).as_str()), (true, msg), "{tool} {args}");
+            assert_eq!(r["content"].as_array().unwrap().len(), 1, "{tool} {args}: no image either");
+        }
+        assert_eq!((t.s.doc.len(), t.disk(), stamp(&t.file())), (1, disk, st), "nothing ran, nothing saved");
+        assert!(!t.dir.join("o.png").exists());
+        // known keys, absent or null arguments still work
+        assert_eq!(txt(&t.call("tx", json!({ "cmds": "E #b", "dry": true }))), "-1\n(dry run: nothing applied)");
+        assert!(txt(&t.call("inspect", Value::Null)).starts_with("n=1 "));
+        let r = t.rpc("tools/call", json!({ "name": "inspect" }));
+        assert!(txt(&r["result"]).starts_with("n=1 "), "{r}");
+    }
+
+    #[test]
+    fn large_images_are_scaled_down_keeping_their_shape() {
+        let mut t = T::new("aspect");
+        t.call("eval", json!({ "cmds": "BOX 0,0 100,60 10" }));
+        let dir = t.dir.canonicalize().unwrap();
+        let cases = [
+            (json!({ "w": 4000, "h": 3000 }), (2048, 1536), true),
+            (json!({ "w": 4000 }), (2048, 1536), true),
+            (json!({ "w": 1000, "h": 3000 }), (683, 2048), true),
+            (json!({ "w": 9000, "h": 100 }), (2048, 64), true),
+            (json!({ "w": -100, "h": -75 }), (64, 64), true),
+            (json!({ "w": 2048, "h": 2048 }), (2048, 2048), false),
+            (json!({ "w": 640 }), (640, 480), false),
+        ];
+        for (args, size, capped) in cases {
+            let mut a = args.clone();
+            a["path"] = json!("big.png");
+            let r = t.call("export", a);
+            let note = if capped { format!(" ({}x{} px: sides are 64..2048)", size.0, size.1) } else { String::new() };
+            assert_eq!((failed(&r), txt(&r)), (false, format!("saved {}{note}", dir.join("big.png").display())), "{args}");
+            assert_eq!(png_size(&std::fs::read(t.dir.join("big.png")).unwrap()), size, "{args}: export");
+            let r = t.call("inspect", args.clone());
+            assert_eq!(png_size(&unb64(r["content"][0]["data"].as_str().unwrap())), size, "{args}: inspect");
+        }
+    }
+
+    #[test]
     fn a_blank_query_counts_as_none() {
         let mut t = T::new("blank");
         t.call("eval", json!({ "cmds": "C 0,0 5" }));
@@ -742,11 +889,15 @@ mod tests {
                     assert!(View::parse(v.as_str().unwrap()).is_some(), "{name}.{k}: {v}");
                 }
             }
+            assert_eq!(s["additionalProperties"], false, "{name}: unknown keys are refused, and the schema says so");
             for r in s["required"].as_array().into_iter().flatten() {
                 assert!(props.contains_key(r.as_str().unwrap()), "{name}: required {r} is a property");
             }
         }
         assert_eq!(tools[2]["annotations"]["readOnlyHint"], true);
+        let insp = &tools[2]["inputSchema"]["properties"];
+        assert!(insp["dims"]["description"].as_str().unwrap().contains("plan with its own DIMs shows just those"), "the rule png applies is stated");
+        assert!(tools[3]["inputSchema"]["properties"]["w"]["description"].as_str().unwrap().contains("64..2048"), "export states the cap");
     }
 
     #[test]
@@ -759,10 +910,12 @@ mod tests {
         assert!(failed(&r));
         assert_eq!(txt(&r), "+3\n! E #99: no #99");
         assert_eq!(t.s.doc.len(), 3, "the statement before the error stays, the one after never ran");
-        for bad in [json!({}), json!({ "cmds": 5 }), Value::Null, json!("R 0,0 1,1")] {
+        for bad in [json!({}), json!({ "cmds": 5 }), Value::Null] {
             let r = t.call("eval", bad.clone());
             assert!(failed(&r) && txt(&r).contains("'cmds'"), "{bad}");
         }
+        let r = t.call("eval", json!("R 0,0 1,1"));
+        assert!(failed(&r) && txt(&r).starts_with("! arguments must be an object (eval takes cmds)"), "{}", txt(&r));
         let r = t.call("eval", json!({ "cmds": "// a comment only" }));
         assert_eq!((failed(&r), txt(&r)), (false, "ok".to_string()));
         assert_eq!(txt(&t.call("cad", json!({ "cmds": "LS #plate" }))), "#1 PL 0,0 100,0 100,60 0,60 c =plate", "the old name works");
@@ -870,7 +1023,7 @@ mod tests {
             let head = part.split_whitespace().next().unwrap();
             assert!(QUERIES.split(' ').any(|q| q == head), "{head} is missing from QUERIES");
         }
-        for q in QUERIES.split(' ').chain(["ls", "Info", "?", "LIST", "BBOX", "DIST 0,0 1,1", "ISECT #*"]) {
+        for q in QUERIES.split(' ').chain(["ls", "Info", "?", "LIST", "ls! #*", "LIST! #1", "BBOX", "DIST 0,0 1,1", "ISECT #*"]) {
             assert_eq!(not_a_query(q), None, "{q}");
         }
         assert_eq!(not_a_query("LS // list\nINFO;; BB #1 // box"), None);
@@ -883,7 +1036,7 @@ mod tests {
         let mut t = T::new("export");
         let r = t.call("eval", json!({ "cmds": "BOX 0,0 100,60 10 =plate; CYL 50,30 8 12 -1 =hole; SUB #plate #hole; R 0,0 100,60; DIM 0,-10 100,-10" }));
         assert!(!failed(&r), "{}", txt(&r));
-        for ext in FORMATS {
+        for ext in io::FORMATS {
             let p = t.dir.join(format!("part.{ext}"));
             let r = t.call("export", json!({ "path": p, "w": 320 }));
             assert_eq!((failed(&r), txt(&r)), (false, format!("saved {}", p.display())), "{ext}");

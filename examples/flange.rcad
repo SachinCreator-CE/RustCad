@@ -1,0 +1,24 @@
+// Pipe flange: a 3D disc with a bore, a raised hub and a bolt circle.
+// Try: rustcad examples/flange.rcad -o flange.stl -o flange.png --view four --dims
+
+// The disc: radius 75, 12 thick, centred on the origin.
+CYL 0,0 75 12 =flange
+
+// A raised hub on top, joined to the disc with UN (union into the first).
+CYL 0,0 40 18 12 =hub
+UN #flange #hub
+
+// The bore goes right through: start below z=0 and end above the hub.
+CYL 0,0 25 40 -5 =bore
+SUB #flange #bore
+
+// One bolt hole on the 120 bolt circle, then a polar array of eight.
+CYL 60,0 7 20 -5 =bolt
+PA #bolt 0,0 8 =bolt
+
+// Subtract them all at once: #bolt* selects every name starting with bolt.
+SUB #flange #bolt*
+
+// A 2D plan outline of the bolt circle as a reference line.
+LA reference 8
+C 0,0 60 =pcd

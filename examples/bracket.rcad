@@ -1,0 +1,38 @@
+// Bracket plate: a flat 2D part with holes, a slot and dimensions.
+// Try: rustcad examples/bracket.rcad -o bracket.dxf -o bracket.png
+
+// Layers keep outline, holes, centre marks and dimensions apart (ACI colours).
+LA outline 7
+LA holes 1
+LA centres 8
+LA dims 3
+
+// The outline: an L-shaped plate 120 wide and 80 tall, closed with c.
+LA outline
+PL 0,0 120,0 120,30 40,30 40,80 0,80 c =plate
+
+// One 6.5 mm hole near the corner, and a copy 90 along at the far end.
+LA holes
+C 15,15 3.25 =hole
+CP #hole 90,0 =hole.end
+
+// Two holes up the leg: relative points (@) step from the last point.
+C 20,50 3.25 =leg.1
+C @0,18 3.25 =leg.2
+
+// An adjustment slot: two half circles joined by straight sides.
+A 50,15 5 90 270 =slot.l
+A 75,15 5 270 90 =slot.r
+L 50,10 75,10 =slot.b
+L 50,20 75,20 =slot.t
+
+// Centre marks on their own layer, so they can be switched off.
+LA centres
+L 10,15 20,15 =mark.h
+L 15,10 15,20 =mark.v
+
+// Dimensions: overall size first, then the hole pitch along the foot.
+LA dims
+AD #plate 8
+DIM 15,0 105,0 -14 3.5 =pitch
+T 0,-28 4 "BRACKET 3 mm STEEL"

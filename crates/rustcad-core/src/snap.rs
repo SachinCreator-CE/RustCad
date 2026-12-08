@@ -69,18 +69,67 @@ pub fn shape_points(s: &Shape, out: &mut Vec<(V2, SnapKind)>) {
     }
 }
 
+/// Drawn boxes in x-sorted bands. Each band stores its entries in y order.
+pub(crate) struct SnapIndex {
+    entries: Vec<(BBox, u32)>,
+    bands: Vec<BBox>,
+    band_size: usize,
+}
+
+impl SnapIndex {
+    fn build(doc: &Doc) -> Self {
+        let mut entries: Vec<_> = doc.ents().map(|e| (e.shape.draw_bbox(), e.id)).filter(|(b, _)| !b.is_empty()).collect();
+        entries.sort_unstable_by(|a, b| a.0.min.x.total_cmp(&b.0.min.x));
+        let band_size = entries.len().isqrt().max(1);
+        let mut bands = Vec::new();
+        for band in entries.chunks_mut(band_size) {
+            let mut bounds = BBox::empty();
+            for (b, _) in band.iter() {
+                bounds.union(b);
+            }
+            bands.push(bounds);
+            band.sort_unstable_by(|a, b| a.0.min.y.total_cmp(&b.0.min.y));
+        }
+        Self { entries, bands, band_size }
+    }
+}
+
 /// Entities whose drawn box (everything a shape can snap to) is within `tol`.
 /// A dimension's box holds its measured points too, past the extension-line
 /// gap; a solid's holds the outlines of parts cut away from it.
 fn candidates<'a>(doc: &'a Doc, cur: V2, tol: f64, skip: &[u32]) -> Vec<&'a Entity> {
-    doc.ents()
-        .filter(|e| doc.visible(e) && !skip.contains(&e.id) && e.shape.draw_bbox().expand(tol).contains(cur))
-        .collect()
+    let index = doc.snap_index.get_or_init(|| SnapIndex::build(doc));
+    let mut found = Vec::new();
+    for (bounds, band) in index.bands.iter().zip(index.entries.chunks(index.band_size)) {
+        if bounds.min.x - tol > cur.x {
+            break;
+        }
+        if !bounds.expand(tol).contains(cur) {
+            continue;
+        }
+        for &(b, id) in band {
+            if b.min.y - tol > cur.y {
+                break;
+            }
+            if b.expand(tol).contains(cur) && !skip.contains(&id) {
+                if let Some(e) = doc.get(id).filter(|e| doc.visible(e)) {
+                    found.push(e);
+                }
+            }
+        }
+    }
+    // Equal distances and the intersection limit depend on document order.
+    found.sort_unstable_by_key(|e| e.id);
+    found
 }
 
 /// Best object snap within `tol` of the cursor.
 pub fn find(doc: &Doc, cur: V2, tol: f64, skip: &[u32]) -> Option<Snap> {
     let cands = candidates(doc, cur, tol, skip);
+    snap_candidates(&cands, cur, tol)
+}
+
+fn snap_candidates(cands: &[&Entity], cur: V2, tol: f64) -> Option<Snap> {
     let mut best: Option<(f64, Snap)> = None;
     let consider = |p: V2, kind: SnapKind, best: &mut Option<(f64, Snap)>| {
         let d = p.dist(cur);
@@ -89,7 +138,7 @@ pub fn find(doc: &Doc, cur: V2, tol: f64, skip: &[u32]) -> Option<Snap> {
         }
     };
     let mut pts = Vec::new();
-    for e in &cands {
+    for e in cands {
         pts.clear();
         shape_points(&e.shape, &mut pts);
         for &(p, k) in &pts {
@@ -117,7 +166,7 @@ pub fn find(doc: &Doc, cur: V2, tol: f64, skip: &[u32]) -> Option<Snap> {
     if let Some((_, s)) = best {
         return Some(s);
     }
-    for e in &cands {
+    for e in cands {
         if let Some(q) = e.shape.nearest(cur) {
             consider(q, SnapKind::Near, &mut best);
         }
@@ -127,8 +176,11 @@ pub fn find(doc: &Doc, cur: V2, tol: f64, skip: &[u32]) -> Option<Snap> {
 
 /// Nearest visible entity within `tol`.
 pub fn pick(doc: &Doc, p: V2, tol: f64) -> Option<u32> {
-    candidates(doc, p, tol, &[])
-        .into_iter()
+    pick_candidates(&candidates(doc, p, tol, &[]), p, tol)
+}
+
+fn pick_candidates(cands: &[&Entity], p: V2, tol: f64) -> Option<u32> {
+    cands.iter()
         .map(|e| (e.shape.dist_to(p), e.id))
         .filter(|(d, _)| *d <= tol)
         .min_by(|a, b| a.0.total_cmp(&b.0))
@@ -187,6 +239,82 @@ mod tests {
 
     fn snap_at(d: &Doc, x: f64, y: f64) -> Option<(V2, SnapKind)> {
         find(d, v2(x, y), 1.0, &[]).map(|s| (s.p, s.kind))
+    }
+
+    #[test]
+    fn index_tracks_edits_history_and_visibility() {
+        let mut d = doc("L 0,0 2,0; L 0,0 2,0");
+        let old = v2(0., 0.);
+        let moved = v2(20., 0.);
+        assert_eq!(pick(&d, old, 0.), Some(1));
+        d.begin();
+        d.set_shape(1, Shape::Line { a: moved, b: moved + v2(2., 0.) });
+        assert_eq!(pick(&d, old, 0.), Some(2));
+        assert_eq!(pick(&d, moved, 0.), Some(1));
+        d.rollback();
+        assert_eq!(pick(&d, moved, 0.), None);
+        assert_eq!(pick(&d, old, 0.), Some(1));
+        d.begin();
+        d.remove(1);
+        d.commit();
+        assert_eq!(pick(&d, old, 0.), Some(2));
+        assert!(d.undo());
+        assert_eq!(pick(&d, old, 0.), Some(1));
+        assert!(d.redo());
+        assert_eq!(pick(&d, old, 0.), Some(2));
+        d.layers[0].on = false;
+        assert_eq!(pick(&d, old, 0.), None);
+        d.layers[0].on = true;
+        assert_eq!(pick(&d, old, 0.), Some(2));
+        assert!(find(&d, old, 0., &[2]).is_none());
+    }
+
+    #[test]
+    fn large_drawing_cursor_queries() {
+        use std::time::Instant;
+        let mut d = Doc::new();
+        let hidden = d.ensure_layer("hidden", None);
+        d.layers[hidden].on = false;
+        for i in 0..20_000 {
+            let p = v2(f64::from(i % 200) * 10., f64::from(i / 200) * 10.);
+            let shape = match i % 4 {
+                0 => Shape::Circle { c: p, r: 3. },
+                1 => Shape::Arc { c: p, r: 4., a0: 20., a1: 260. },
+                2 => Shape::Poly { pts: vec![p, p + v2(4., 1.), p + v2(1., 5.)], closed: true },
+                _ => Shape::Line { a: p, b: p + v2(11., 4.) },
+            };
+            d.add_on(if i % 7 == 0 { hidden } else { 0 }, shape);
+        }
+        let mut seed = 42u64;
+        let mut random = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let points: Vec<_> = (0..1000).map(|_| v2(random() * 2000., random() * 1000.)).collect();
+        let start = Instant::now();
+        std::hint::black_box(pick(&d, points[0], 4.));
+        let cold = start.elapsed();
+        let start = Instant::now();
+        let picks: Vec<_> = points.iter().map(|&p| pick(&d, p, 4.)).collect();
+        let pick_time = start.elapsed();
+        let start = Instant::now();
+        let snaps: Vec<_> = points.iter().map(|&p| find(&d, p, 4., &[2, 17]).map(|s| (s.p, s.kind))).collect();
+        eprintln!("first indexed pick {cold:?}, 1000 picks {pick_time:?}, 1000 snaps {:?}", start.elapsed());
+        assert!(picks.iter().any(Option::is_some) && snaps.iter().any(Option::is_some));
+        // Original full scan in document order, with visibility and exclusions.
+        let scan = |p: V2, skip: &[u32]| -> Vec<_> {
+            d.ents().filter(|e| d.visible(e) && !skip.contains(&e.id) && e.shape.draw_bbox().expand(4.).contains(p)).collect()
+        };
+        let start = Instant::now();
+        let expected: Vec<_> = points.iter().map(|&p| pick_candidates(&scan(p, &[]), p, 4.)).collect();
+        let scan_time = start.elapsed();
+        let start = Instant::now();
+        let expected_snaps: Vec<_> = points.iter().map(|&p| snap_candidates(&scan(p, &[2, 17]), p, 4.).map(|s| (s.p, s.kind))).collect();
+        eprintln!("1000 scan picks {scan_time:?}, 1000 scan snaps {:?}", start.elapsed());
+        assert_eq!(picks, expected);
+        assert_eq!(snaps, expected_snaps);
     }
 
     #[test]

@@ -1,0 +1,22 @@
+// Stepped shaft: cylinders joined end to end, with a keyway cut out.
+// Try: rustcad examples/shaft.rcad -o shaft.stl -o shaft.png --view four --dims
+
+// Each step is a cylinder standing on the last one (base z is the 4th value).
+CYL 0,0 10 30 =shaft
+CYL 0,0 15 50 30 =step.1
+CYL 0,0 12 40 80 =step.2
+CYL 0,0 8 25 120 =step.3
+
+// Union the steps into the first cylinder.
+UN #shaft #step*
+
+// A keyway in the middle step: a box cut from the side.
+BOX -2.5,11 2.5,16 30 45 =key
+SUB #shaft #key
+
+// Turn the shaft to lie along x: rotate 90 degrees about the y axis.
+RY #shaft 90
+
+// The same shaft written as one expression: the steps, minus the key,
+// turned and then moved 60 along y so the two sit side by side.
+S (cyl(0,0,0 10 30) + cyl(0,0,30 15 50) + cyl(0,0,80 12 40) + cyl(0,0,120 8 25) - box(-2.5,11,45 2.5,16,75)) | ry(90) | mv(0,60,0) =shaft.expr

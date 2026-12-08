@@ -592,3 +592,135 @@ fn screenshot_hook_draws_windows_without_fading() {
     let o = first_preview_title_opacity(&mut h);
     assert_eq!(o, settled, "drawn at full opacity from its first frame");
 }
+
+#[test]
+fn a_line_that_starts_with_3d_runs_every_statement() {
+    let mut h = H::new();
+    h.app.submit("3D four; C 0,0 5");
+    assert_eq!(h.errors(), "");
+    assert!(h.app.p3d.open && h.app.p3d.view == View::Four);
+    assert_eq!(h.app.doc.len(), 1, "the statement after 3D ran");
+    h.app.submit("3D iso // open the preview");
+    assert_eq!(h.errors(), "", "a comment is stripped as for any command");
+    assert!(h.app.p3d.open && h.app.p3d.view == View::Iso);
+    // with a tool active a lone view command (comment and all) keeps the tool
+    h.app.submit("L");
+    h.app.submit("0,0");
+    h.app.submit("3D plan // look down");
+    assert_eq!(h.errors(), "");
+    assert!(h.app.p3d.view == View::Plan && h.app.pending.is_some());
+    h.app.submit("10,0");
+    assert_eq!(h.app.doc.len(), 2, "the line tool carried on: {}", h.errors());
+    h.app.submit("Z // fit");
+    assert!(h.app.pending.is_some() && h.app.fit_next);
+}
+
+#[test]
+fn line_tool_u_never_undoes_work_it_did_not_do() {
+    // a segment already undone with Cmd+Z
+    let mut h = H::new();
+    h.app.submit("C 50,50 5");
+    h.view();
+    h.app.submit("L");
+    h.app.submit("0,0");
+    h.app.submit("10,0");
+    assert_eq!(h.app.doc.len(), 2);
+    h.step(vec![kev(Key::Z, true, Modifiers::COMMAND)]);
+    h.step(vec![kev(Key::Z, false, Modifiers::COMMAND)]);
+    assert_eq!(h.app.doc.len(), 1, "Cmd+Z took the segment back");
+    assert_eq!(h.app.pending.as_ref().map(|p| p.pts.len()), Some(1), "and its point");
+    h.app.submit("u");
+    assert_eq!(h.app.doc.len(), 1, "u kept the circle drawn before the tool");
+    assert!(h.app.doc.get(1).is_some());
+    // a segment the core refused
+    let mut h = H::new();
+    h.app.submit("C 50,50 5");
+    h.app.submit("L");
+    h.app.submit("0,0");
+    h.app.submit("1e300,0");
+    assert!(h.errors().contains("nothing changed"), "{}", h.errors());
+    assert_eq!(h.app.pending.as_ref().map(|p| p.pts.len()), Some(1), "a refused point is not kept");
+    h.app.submit("u");
+    assert_eq!(h.app.doc.len(), 1, "u kept the circle");
+    // a refused segment after a good one: u still takes the good one back
+    let mut h = H::new();
+    h.app.submit("C 50,50 5");
+    h.app.submit("L");
+    h.app.submit("0,0");
+    h.app.submit("10,0");
+    h.app.submit("1e300,0");
+    assert_eq!(h.app.doc.len(), 2, "{}", h.errors());
+    assert_eq!(h.app.pending.as_ref().map(|p| p.pts.len()), Some(2));
+    h.app.submit("u");
+    assert_eq!(h.app.doc.len(), 1, "the segment went, the circle stayed");
+    assert!(h.app.doc.get(1).is_some());
+    // and u still peels back the tool's own segments, one after another
+    let mut h = H::new();
+    h.app.submit("C 50,50 5");
+    h.app.submit("L");
+    for p in ["0,0", "10,0", "10,10", "0,10"] {
+        h.app.submit(p);
+    }
+    assert_eq!(h.app.doc.len(), 4);
+    h.app.submit("u");
+    h.app.submit("u");
+    assert_eq!(h.app.doc.len(), 2);
+    h.app.submit("u");
+    assert_eq!(h.app.doc.len(), 1, "back to the circle");
+    h.app.submit("u");
+    assert_eq!(h.app.doc.len(), 1, "the chain is empty: nothing more is undone");
+    assert!(h.app.doc.get(1).is_some());
+    // after u, the chain carries on from the point before
+    h.app.submit("5,5");
+    h.app.submit("6,5");
+    assert_eq!(h.app.doc.len(), 2, "{}", h.errors());
+}
+
+#[test]
+fn typed_points_pick_for_trim_and_offset() {
+    let mut h = H::new();
+    h.app.submit("L 0,0 30,0; L 10,-5 10,5; L 20,-5 20,5");
+    h.view();
+    let over3 = h.at(20.0, 3.0);
+    h.mv(over3);
+    h.app.submit("TR");
+    h.app.submit("5,0");
+    assert!(h.app.log.iter().any(|(s, _)| s == "> TR #1 5,0"), "{}", h.errors());
+    assert!(matches!(h.app.doc.get(3).map(|e| &e.shape), Some(Shape::Line { b, .. }) if (b.y - 5.0).abs() < 1e-9), "line #3 under the mouse untouched");
+    h.app.submit("");
+    let mut h = H::new();
+    h.app.submit("L 0,0 30,0; L 0,20 30,20");
+    h.view();
+    let over2 = h.at(15.0, 20.0);
+    h.mv(over2);
+    h.app.submit("O");
+    h.app.submit("2");
+    h.app.submit("15,0");
+    h.app.submit("15,-5");
+    assert!(h.app.log.iter().any(|(s, _)| s == "> O #1 2 15,-5"), "{}", h.errors());
+    // a typed point that hits nothing says so
+    h.app.submit("15,50");
+    assert!(h.errors().contains("nothing to pick"), "{}", h.errors());
+}
+
+#[test]
+fn zoom_extents_frames_a_solids_cut_away_outline() {
+    let mut h = H::new();
+    h.app.submit("S box(0,0,0 100,60,20) - cyl(100,30,-10 20 40); Z");
+    assert_eq!(h.errors(), "");
+    h.step(vec![]);
+    h.step(vec![]);
+    let v = h.app.view;
+    let (lo, hi) = (h.app.s2w(v.left_bottom()), h.app.s2w(v.right_top()));
+    assert!(lo.x <= 0.0 && hi.x >= 120.0 && lo.y <= 0.0 && hi.y >= 60.0, "visible {lo:?}..{hi:?}");
+}
+
+#[test]
+fn preview_errors_name_the_statement_once() {
+    let mut h = H::new();
+    h.app.submit("3D bogus");
+    h.app.submit("C 0,0 1; 3D bogus");
+    let want = "! 3D bogus: unknown option 'bogus' (iso four plan dims nodims off)";
+    let errs: Vec<&str> = h.app.log.iter().filter(|(_, k)| *k == LogKind::Err).map(|(s, _)| s.as_str()).collect();
+    assert_eq!(errs, [want, "+1", want]);
+}

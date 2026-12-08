@@ -1,0 +1,35 @@
+// Sheet-metal blank: a profile, its offset cut line and a fold line.
+// Try: rustcad examples/sheetmetal.rcad -o blank.dxf -o blank.png
+
+LA part 7
+LA cut 1
+LA fold 5
+LA dims 3
+
+// The finished outline with a tab on the right.
+LA part
+PL 0,0 100,0 100,20 120,20 120,40 100,40 100,60 0,60 c =blank
+
+// The laser cut line sits 1.5 outside the part (a point outside picks the side).
+LA cut
+O #blank 1.5 -10,-10 =cutline
+
+// A fold line where the tab bends, a relief hole at each end of it,
+// and two mounting holes in the panel.
+LA fold
+L 100,20 100,40 =fold
+LA part
+C 100,20 1 =relief.1
+C 100,40 1 =relief.2
+C 20,30 4 =hole.1
+CP #hole.1 50,0 =hole.2
+
+// Dimensions of the part, and the tab width.
+LA dims
+AD #blank 10
+DIM 120,20 120,40 6 =tab
+
+// A quick 3D check: extrude the blank 2 thick. The mounting holes lie
+// inside it, so they become holes; the relief holes cross the edge and
+// are left out here.
+EXT #blank,hole* 2 =plate3d

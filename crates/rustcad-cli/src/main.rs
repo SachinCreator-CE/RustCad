@@ -66,7 +66,9 @@ fn main() {
 
 fn open(path: Option<&String>) -> Result<Doc, String> {
     match path {
-        Some(p) if Path::new(p).exists() => {
+        // an unreadable FILE (a link loop, a closed folder) fails here, never
+        // opens as an empty drawing that a write-back would put in its place
+        Some(p) if io::present(Path::new(p))? => {
             let (d, rep) = io::load(Path::new(p))?;
             if !rep.is_empty() {
                 eprintln!("{p}: {rep}");
@@ -92,6 +94,14 @@ pub fn write_out(doc: &Doc, path: &Path, size: (u32, u32), view: png::View, dims
     }
 }
 
+/// Standard input read as a drawing file is: a byte order mark dropped,
+/// Windows-1252 accepted where the bytes are not UTF-8.
+fn read_stdin() -> std::io::Result<String> {
+    let mut b = Vec::new();
+    std::io::stdin().read_to_end(&mut b)?;
+    Ok(io::decode(&b))
+}
+
 struct Opts {
     file: Option<String>,
     scripts: Vec<String>,
@@ -112,15 +122,15 @@ fn parse(args: &[String]) -> Result<Opts, String> {
             "-e" => o.scripts.push(val("-e")?),
             "-f" => {
                 let f = val("-f")?;
-                let mut s = String::new();
-                if f == "-" {
-                    std::io::stdin().read_to_string(&mut s).map_err(|e| e.to_string())?;
-                } else {
-                    s = std::fs::read_to_string(&f).map_err(|e| format!("{f}: {e}"))?;
-                }
+                let s = if f == "-" { read_stdin().map_err(|e| e.to_string())? } else { std::fs::read(&f).map(|b| io::decode(&b)).map_err(|e| format!("{f}: {e}"))? };
                 o.scripts.push(s);
             }
-            "-o" => o.outs.push(PathBuf::from(val("-o")?)),
+            "-o" => {
+                // a format nothing writes exits 2 before any statement runs
+                let p = PathBuf::from(val("-o")?);
+                io::format_of(&p).map_err(|e| format!("-o {}: {e}", p.display()))?;
+                o.outs.push(p);
+            }
             "-w" => o.writeback = true,
             "-q" => o.quiet = true,
             "--dims" => o.dims = true,
@@ -168,8 +178,7 @@ fn batch(args: &[String]) -> i32 {
         }
     };
     if o.scripts.is_empty() && !std::io::stdin().is_terminal() {
-        let mut s = String::new();
-        let _ = std::io::stdin().read_to_string(&mut s);
+        let s = read_stdin().unwrap_or_default();
         if !s.trim().is_empty() {
             o.scripts.push(s);
         }
@@ -247,11 +256,18 @@ fn repl(file: Option<&String>) -> i32 {
             print!("> ");
             let _ = stdout.flush();
         }
-        let mut line = String::new();
-        match stdin.lock().read_line(&mut line) {
-            Ok(0) | Err(_) => break,
+        // each line read as a drawing file is: UTF-8, or Windows-1252 where
+        // it is not, and a byte order mark dropped
+        let mut bytes = Vec::new();
+        match stdin.lock().read_until(b'\n', &mut bytes) {
+            Ok(0) => break,
             Ok(_) => {}
+            Err(e) => {
+                eprintln!("! standard input: {e}");
+                return 1;
+            }
         }
+        let line = io::decode(&bytes);
         let out = cmd::run(&mut doc, &line);
         if !out.text.is_empty() {
             println!("{}", out.text);

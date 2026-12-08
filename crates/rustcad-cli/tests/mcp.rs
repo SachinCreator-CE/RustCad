@@ -244,6 +244,58 @@ fn refuses_a_folder_where_nothing_could_be_saved() {
     }
 }
 
+/// The startup check tests what the autosave writes: a symlinked drawing's
+/// target and the target's folder, and an existing file's own mode.
+#[cfg(unix)]
+#[test]
+fn refuses_a_drawing_it_could_never_save_and_follows_links() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let d = Dir::new("rofile");
+    let mode = |p: &Path, m| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+    for f in ["real", "ro", "rodir"] {
+        std::fs::create_dir_all(d.join(f)).unwrap();
+    }
+    std::fs::write(d.join("real/t.rcad"), "C 1,1 1 =o\n").unwrap();
+    std::fs::write(d.join("rodir/t.rcad"), "C 1,1 1 =o\n").unwrap();
+    std::fs::write(d.join("ro.rcad"), "C 1,1 1 =o\n").unwrap();
+    symlink("../real/t.rcad", d.join("ro/l.rcad")).unwrap();
+    symlink("rodir/t.rcad", d.join("into-ro.rcad")).unwrap();
+    symlink("ro.rcad", d.join("to-ro-file.rcad")).unwrap();
+    mode(&d.join("ro.rcad"), 0o444);
+    mode(&d.join("ro"), 0o555);
+    mode(&d.join("rodir"), 0o555);
+    let binds = std::fs::OpenOptions::new().write(true).open(d.join("ro.rcad")).is_err();
+    let serve = |f: &str| {
+        let eval = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "eval", "arguments": { "cmds": "C 5,5 5 =z" } } });
+        run_all(&d.join(f), &format!("{eval}\n"))
+    };
+    // a link in a read-only folder to a file in a writable one: every save works
+    let (out, err, code) = serve("ro/l.rcad");
+    assert_eq!(code, 0, "{err}");
+    let r: Value = serde_json::from_str(&out[0]).unwrap();
+    assert_eq!(txt(&r["result"]), "+2", "saved through the link, no autosave note");
+    assert!(std::fs::read_to_string(d.join("real/t.rcad")).unwrap().contains("=z"));
+    if binds {
+        let rodir = d.join("rodir").canonicalize().unwrap();
+        let refused = [
+            ("ro.rcad", "ro.rcad: file is read-only, so no change could be saved".to_string()),
+            ("to-ro-file.rcad", "to-ro-file.rcad: file is read-only (via the link to ".to_string()),
+            ("into-ro.rcad", format!("{}: can't save the drawing in this folder", rodir.display())),
+        ];
+        for (f, msg) in refused {
+            let (out, err, code) = serve(f);
+            assert_eq!(code, 1, "{f}: {err}");
+            assert!(err.contains(&msg) && !err.contains("serving"), "{f}: {err}");
+            assert!(out.is_empty(), "{f}: nothing on stdout");
+        }
+        assert_eq!(std::fs::read_to_string(d.join("ro.rcad")).unwrap(), "C 1,1 1 =o\n");
+        assert_eq!(std::fs::read_to_string(d.join("rodir/t.rcad")).unwrap(), "C 1,1 1 =o\n");
+    }
+    for f in ["ro.rcad", "ro", "rodir"] {
+        mode(&d.join(f), 0o755);
+    }
+}
+
 #[test]
 fn invalid_utf8_gets_a_parse_error_and_the_server_carries_on() {
     let d = Dir::new("utf8");

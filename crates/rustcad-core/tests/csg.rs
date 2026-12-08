@@ -101,6 +101,22 @@ fn vol(s: &Solid) -> f64 {
 
 // ------------------------------------------------------------- closure
 
+#[test]
+fn densely_spaced_extrusion_edges_form_a_closed_comb() {
+    let mut ring = vec![v2(-5., 1.)];
+    for i in 0..32 {
+        let y = 1. + f64::from(i) / 64.;
+        ring.extend([v2(0., y), v2(1000., 1000. + y), v2(1000., 1000. + y + 1./128.), v2(0., y + 1./128.)]);
+    }
+    let top = ring.last().unwrap().y;
+    ring.push(v2(-5., top));
+    let mesh = Solid::Ext { loops: vec![ring], z0: 0., h: 1. }.mesh();
+    let (_, unbalanced, nonmanifold) = closure(&mesh, false);
+    assert_eq!((unbalanced, nonmanifold), (0, 0));
+    let expected = 5. * (top - 1.) + 32. * 1000. / 128.;
+    assert!((mesh.volume() - expected).abs() < 1e-8);
+}
+
 /// Edge balance after welding and cutting edges at vertices that lie on
 /// them: (edge pieces, unbalanced pieces, pieces not shared by exactly two
 /// triangles). A closed, consistently oriented mesh has no unbalanced pieces.
@@ -608,12 +624,18 @@ fn finely_faceted_booleans_stay_fast_and_closed() {
     ] {
         let t0 = Instant::now();
         let m = p(e).mesh();
-        let dt = t0.elapsed().as_secs_f64();
+        let mut dt = t0.elapsed().as_secs_f64();
+        let limit = if cfg!(debug_assertions) { limit * 30.0 } else { limit };
+        if dt >= limit {
+            // a busy machine can slow one run down; a slow algorithm is slow every time
+            let t0 = Instant::now();
+            drop(p(e).mesh());
+            dt = dt.min(t0.elapsed().as_secs_f64());
+        }
         let (n, bad, nm) = closure(&m, false);
         let degen = m.tris.iter().filter(|t| (t[1] - t[0]).cross(t[2] - t[0]).len() <= 1e-12).count();
         eprintln!("{e}: {dt:.3}s, {} triangles, {bad}/{n} open edges, {nm} non-manifold, {degen} zero-area", m.tris.len());
         assert_eq!(bad, 0, "{e}");
-        let limit = if cfg!(debug_assertions) { limit * 30.0 } else { limit };
         assert!(dt < limit, "{e} took {dt:.3}s");
     }
     let (a, c) = ("sph(0,0,0 1 256)", "sph(0.3,0.1,0.05 1 256)");
@@ -728,6 +750,69 @@ fn far_reaching_tools_mesh_closed_and_count_toward_the_limits() {
 }
 
 #[test]
+fn distant_unit_triangle_extrudes() {
+    let mut d = rustcad_core::Doc::new();
+    let result = rustcad_core::cmd::run(&mut d, "PL 100000000,100000000 100000001,100000000 100000001,100000001 c; PL 0,0 1,0 0,1 c; EXT #* 1");
+    assert!(result.ok, "{}", result.text);
+    let volumes: Vec<_> = d.ents().filter_map(|e| match &e.shape {
+        rustcad_core::Shape::Solid(s) => Some(s.mesh().volume()),
+        _ => None,
+    }).collect();
+    assert_eq!(volumes, [0.5, 0.5]);
+}
+
+#[test]
+fn narrow_extruded_arms_keep_their_volume() {
+    let outline = [(0.,0.), (1e6,0.), (1e6,0.001), (10.,0.001), (10.,10.), (5.001,10.), (5.001,1e6), (5.,1e6), (5.,10.), (0.,10.)];
+    let ring = outline.map(|(x,y)| v2(x,y)).to_vec();
+    let solid = Solid::Ext { loops: vec![ring], z0: 0., h: 1. };
+    let expected = 100. + 2. * (1e6 - 10.) * 0.001;
+    for s in [solid.clone(), solid.transform3(&m_rot('x', 90., V3::default()))] {
+        let mesh = s.mesh();
+        assert!((mesh.volume() - expected).abs() < 1e-5, "{}", mesh.volume());
+        assert_eq!(exact_edges(&mesh), (0, 0));
+    }
+}
+
+#[test]
+fn many_sided_profile_meshes_quickly() {
+    // every band of the fill is a long chord, and every vertex is new to
+    // the weld: both searches must stay near n log n, in debug builds too
+    let n = 100_000;
+    let ring: Vec<V2> = (0..n).map(|k| rustcad_core::geom::polar(5., 360. * f64::from(k) / f64::from(n))).collect();
+    let want = 2. * 0.5 * f64::from(n) * 25. * (std::f64::consts::TAU / f64::from(n)).sin();
+    let t0 = Instant::now();
+    let mesh = Solid::Ext { loops: vec![ring], z0: 0., h: 2. }.mesh();
+    let dt = t0.elapsed().as_secs_f64();
+    assert!((mesh.volume() - want).abs() < 1e-9 * want, "{} vs {want}", mesh.volume());
+    assert_eq!(exact_edges(&mesh), (0, 0));
+    let limit = if cfg!(debug_assertions) { 8.0 } else { 1.0 };
+    assert!(dt < limit, "took {dt:.3}s");
+}
+
+#[test]
+fn toothed_plate_with_long_arms_meshes_exactly_and_quickly() {
+    // a 10 by 10 plate with 1e6-long arms 0.001 wide, one leaving it along
+    // its bottom edge past a slanted cut, a left side of 20000 teeth 0.01
+    // deep and a 100-sided hole of radius 3
+    let mut outer: Vec<V2> = [(0., 0.), (5., 0.), (1e6, 0.), (1e6, 0.001), (5., 0.001), (10., 0.), (10., 10.), (5.001, 10.), (5.001, 1e6), (5., 1e6), (5., 10.), (0., 10.)].map(|(x, y)| v2(x, y)).to_vec();
+    outer.extend((0..20000).map(|k| v2(if k % 2 == 0 { 0.01 } else { 0. }, 10. - 0.00025 - 0.0005 * f64::from(k))));
+    let hole: Vec<V2> = (0..100).map(|k| v2(5., 5.) + rustcad_core::geom::polar(3., 3.6 * f64::from(k))).collect();
+    // plate less the triangle past the cut (5 by 0.001), the teeth (half
+    // of 0.01 by 9.99975 of the side) and the hole, plus both arms beyond it
+    let want = 100. - 0.5 * 5. * 0.001 - 0.5 * 0.01 * 9.99975 - 450. * (std::f64::consts::TAU / 100.).sin() + 2. * (1e6 - 10.) * 0.001;
+    let t0 = Instant::now();
+    let mesh = Solid::Ext { loops: vec![outer, hole], z0: 0., h: 1. }.mesh();
+    let dt = t0.elapsed().as_secs_f64();
+    assert!((mesh.volume() - want).abs() < 1e-6, "{} vs {want}", mesh.volume());
+    // the bottom arm meets the plate only at the corners (10,0) and
+    // (10,0.001), so each edge rising from them is shared by four triangles
+    assert_eq!(exact_edges(&mesh), (0, 2));
+    let limit = if cfg!(debug_assertions) { 30.0 } else { 3.0 };
+    assert!(dt < limit, "took {dt:.3}s");
+}
+
+#[test]
 fn transforms_count_toward_the_smallest_feature() {
     let none = |s: &str| -> Result<Solid, String> { Err(format!("no {s}")) };
     // squashed to 1e-11 of the model by a matrix: as thin as a primitive that is refused
@@ -783,4 +868,131 @@ fn obj_keeps_the_vertices_of_small_models_apart() {
     // ordinary models stay short: no float noise past 1e-12 of their size
     let obj = solid::to_obj(&[("p".into(), parse("box(0,0,0 100,60,10) | rz(30)", &none).unwrap().mesh())]);
     assert!(obj.lines().filter(|l| l.starts_with("v ")).all(|l| l.split(' ').skip(1).all(|x| x.split('.').nth(1).is_none_or(|d| d.len() <= 10))), "{obj}");
+}
+
+/// Edges counted on exact vertex values: (edges not matched by one running
+/// the other way, edges not shared by exactly two triangles).
+fn exact_edges(m: &Mesh) -> (usize, usize) {
+    let k = |p: V3| [(p.x + 0.0).to_bits(), (p.y + 0.0).to_bits(), (p.z + 0.0).to_bits()];
+    let mut net: HashMap<([u64; 3], [u64; 3]), (i32, u32)> = HashMap::new();
+    for t in &m.tris {
+        for i in 0..3 {
+            let (a, b) = (k(t[i]), k(t[(i + 1) % 3]));
+            let e = net.entry(if a < b { (a, b) } else { (b, a) }).or_default();
+            e.0 += if a < b { 1 } else { -1 };
+            e.1 += 1;
+        }
+    }
+    (net.values().filter(|e| e.0 != 0).count(), net.values().filter(|e| e.1 != 2).count())
+}
+
+#[test]
+fn faces_a_rounding_error_apart_are_shared() {
+    let p = |s: &str| parse(s, &|r| Err(format!("no {r}"))).unwrap_or_else(|e| panic!("{s}: {e}"));
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-9 * b.abs().max(1.0);
+    // one face a single rounding step short of its neighbour's (as turning a
+    // part and turning it back leaves it): one solid, no wall inside it
+    for (e, vol, area, nonman) in [
+        ("box(0,1,0 2,1.9999999999999998,3) + box(1,2,0 3,3,3)", 12.0, 38.0, 0),
+        ("box(0,1,0 2,1.9999999999999998,3) + box(1,2,0 3,3,3) & box(0,2,1 3,4,3)", 4.0, 16.0, 0),
+        ("box(1,2,0 4,5,3) + (box(1,0,0 2,2,2) | rz(30 0.3,0.7) | rz(-30 0.3,0.7)) - box(1,2,1 4,3,2)", 28.0, 72.0, 1),
+        ("(box(0,1,0 2,2,3) | rz(90 0.3,0.7) | rz(-90 0.3,0.7)) + box(1,2,0 3,3,3) & box(0,2,1 3,4,3)", 4.0, 16.0, 0),
+        // the two parts left meet along one edge only
+        ("box(0,1,0 3,1.9999999999998659,2) + box(0,2,1 3,3,3) - box(0,0,1 3,2,4)", 9.0, 36.0, 1),
+    ] {
+        let m = p(e).mesh();
+        let (open, nm) = exact_edges(&m);
+        assert!(near(m.volume(), vol) && near(m.area(), area), "{e}: vol {} area {}, want {vol} {area}", m.volume(), m.area());
+        assert_eq!((open, nm), (0, nonman), "{e}: open and non-manifold edges");
+    }
+    // random chains of grid boxes, some corners moved by up to 1e-12, give
+    // what the exact chain gives
+    let mut r = Rng(0x1234_5678_9abc_def1);
+    for case in 0..400 {
+        let (mut exact, mut moved) = (String::new(), String::new());
+        for i in 0..2 + r.below(4) {
+            let mut c = [0.0f64; 6];
+            for d in 0..3 {
+                c[d] = r.below(4) as f64;
+                c[d + 3] = c[d] + 1.0 + r.below(3) as f64;
+            }
+            let mut cj = c;
+            for v in &mut cj {
+                if r.below(2) == 0 {
+                    *v += 1e-12 * r.range(-1.0, 1.0);
+                }
+            }
+            let bx = |c: &[f64; 6]| format!("box({},{},{} {},{},{})", c[0], c[1], c[2], c[3], c[4], c[5]);
+            if i > 0 {
+                let op = [" + ", " - ", " & "][r.below(3) as usize];
+                exact.push_str(op);
+                moved.push_str(op);
+            }
+            exact.push_str(&bx(&c));
+            moved.push_str(&format!("({})", bx(&cj)));
+        }
+        let (me, mm) = (p(&exact).mesh(), p(&moved).mesh());
+        assert!((me.volume() - mm.volume()).abs() < 1e-9 * me.volume().max(1.0) && (me.area() - mm.area()).abs() < 1e-9 * me.area().max(1.0), "case {case}: {moved}: {} {} vs exact {} {}", mm.volume(), mm.area(), me.volume(), me.area());
+        assert_eq!(exact_edges(&mm).0, 0, "case {case}: {moved} open");
+    }
+}
+
+#[test]
+fn parts_far_from_the_origin_mesh_like_at_it() {
+    let p = |s: &str| parse(s, &|r| Err(format!("no {r}"))).unwrap_or_else(|e| panic!("{s}: {e}"));
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-7 * b.abs().max(1.0);
+    let moved = |s: &Solid, o: f64| s.transform2(&Affine::translate(v2(o, 0.7 * o))).move_z(0.3 * o);
+    // a plate with a hole and a pin: the tolerance follows the part's size,
+    // not its distance from the origin, so the pin's facets stay apart
+    let plate = |o: f64| p(&format!("box({o},{o},0 {},{},20) - cyl({},{},-5 12 30) + cyl({},{},0 5 40)", o + 100.0, o + 60.0, o + 50.0, o + 30.0, o + 20.0, o + 20.0));
+    let m0 = plate(0.0).mesh();
+    for o in [1e7, 5e7, 1e8, 2e8] {
+        let m = plate(o).mesh();
+        assert_eq!(exact_edges(&m), (0, 0), "plate at {o}: open and non-manifold edges");
+        assert_eq!(m.tris.len(), m0.tris.len(), "plate at {o}");
+        assert!(near(m.volume(), m0.volume()) && near(m.area(), m0.area()), "plate at {o}: {} {} vs {} {}", m.volume(), m.area(), m0.volume(), m0.area());
+    }
+    // a profile with a corner 5e-4 off another edge keeps it apart far away too
+    let prof = p("ext(-1.83 26.29 26.85810617615213,-2.261047374005549 4.113491248216667,-14.837073643260614 8.27083398113251533,-12.53900351006088343 5.556015390640578,-18.21958164435511 19.274324033967481,-11.354963179710545 22.619290894060818,-13.840611390507894 24.827041929637449,-10.485324153521066)");
+    let m0 = prof.mesh();
+    for o in [1e6, 1e7, 1e8] {
+        let m = moved(&prof, o).mesh();
+        assert_eq!(m.tris.len(), m0.tris.len(), "profile at {o}");
+        assert!(near(m.volume(), m0.volume()) && near(m.area(), m0.area()), "profile at {o}: {} {} vs {} {}", m.volume(), m.area(), m0.volume(), m0.area());
+    }
+    // random booleans of turned primitives: same measures, closed, and no
+    // edge shared by more than two triangles that is not so at the origin
+    let mut r = Rng(0x9e37_79b9_7f4a_7c15);
+    for case in 0..300 {
+        let (a, c) = (rand_solid(&mut r), rand_solid(&mut r));
+        let s = b([Op::Union, Op::Sub, Op::Inter][r.below(3) as usize], &a, &c);
+        let m0 = s.mesh();
+        let nm0 = exact_edges(&m0).1;
+        for o in [1e7, 1e8] {
+            let t = moved(&s, o);
+            if !t.is_valid() {
+                continue;
+            }
+            let m = t.mesh();
+            let (open, nm) = exact_edges(&m);
+            assert!(open == 0 && nm <= nm0, "case {case} at {o}: {open} open, {nm} non-manifold ({nm0} at the origin): {}", s.expr(fmt::EXACT));
+            let tol = 1e-6 * m0.area().max(1.0);
+            assert!((m.volume() - m0.volume()).abs() < tol * 10.0 && (m.area() - m0.area()).abs() < tol, "case {case} at {o}: {} {} vs {} {}: {}", m.volume(), m.area(), m0.volume(), m0.area(), s.expr(fmt::EXACT));
+        }
+    }
+}
+
+#[test]
+fn slender_turned_cylinders_keep_their_facets() {
+    // facets 2.5e-4 apart on a part 1e6 long: still 1e-8 of its size
+    let (r, h, n) = (0.02, 1e6, 512u32);
+    let want = 0.5 * f64::from(n) * r * r * (std::f64::consts::TAU / f64::from(n)).sin() * h;
+    let c = parse(&format!("cyl(0,0,0 {r} {h} {n})"), &|s| Err(format!("no {s}"))).unwrap();
+    for s in [c.clone(), c.transform3(&m_rot('x', 90., V3::default())), c.transform3(&m_rot('y', 30., v3(1., 2., 3.)))] {
+        assert!(s.is_valid());
+        let mesh = s.mesh();
+        // turned, its corners round off by 1e-10 against a 0.02 radius
+        assert!((mesh.volume() - want).abs() < 1e-7 * want, "{} vs {want}", mesh.volume());
+        assert_eq!(exact_edges(&mesh), (0, 0));
+    }
 }

@@ -8,7 +8,7 @@ use eframe::egui::{
     self, emath::GuiRounding, Align2, Color32, CursorIcon, FontId, Key, KeyboardShortcut, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect, Sense,
     Shape as EShape, Stroke, StrokeKind, TextureOptions, Vec2,
 };
-use rustcad_core::geom::{arc_from_3, offset, Affine};
+use rustcad_core::geom::{arc_from_3, Affine};
 use rustcad_core::png::View;
 use rustcad_core::snap::{self, Snap, SnapKind};
 use rustcad_core::{aci, cmd, fmt, io, v2, BBox, Doc, Entity, Shape, V2};
@@ -80,6 +80,10 @@ struct Pending {
     picking_sel: bool,
     offset_d: Option<f64>,
     offset_id: Option<u32>,
+    /// Line tool: `doc.rev` right after each segment it drew (one per point
+    /// after the first). A segment is the newest undo step only while its
+    /// entry still equals `doc.rev`, so `u` never undoes someone else's work.
+    seg_revs: Vec<u64>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -367,7 +371,8 @@ impl Preview3d {
                 "nodims" => dims = false,
                 _ => match View::parse(w) {
                     Some(v) if v != View::Auto => view = v,
-                    _ => return Err(format!("3D: unknown option '{w}' (iso four plan dims nodims off)")),
+                    // no "3D:" prefix: callers quote the statement, as the core does
+                    _ => return Err(format!("unknown option '{w}' (iso four plan dims nodims off)")),
                 },
             }
         }
@@ -435,10 +440,12 @@ impl App {
             allow_close: false,
         };
         if let Some(p) = path {
-            if p.exists() {
-                app.open(&p);
-            } else {
-                app.doc.path = Some(p);
+            // a file that exists but can't be read is reported, and the path
+            // stays unset, so no save can put an empty drawing in its place
+            match io::present(&p) {
+                Ok(true) => app.open(&p),
+                Ok(false) => app.doc.path = Some(p),
+                Err(e) => app.say(format!("! {e}"), LogKind::Err),
             }
         }
         app
@@ -453,8 +460,9 @@ impl App {
         }
     }
 
-    /// Run a RustCAD command (the single path for every edit).
-    fn exec(&mut self, src: &str) {
+    /// Run a RustCAD command (the single path for every edit). False when
+    /// a statement failed (the core keeps what ran before it).
+    fn exec(&mut self, src: &str) -> bool {
         let src = if src.contains("#sel") && !self.sel.is_empty() { expand_sel(src, &self.sel_tok()) } else { src.to_string() };
         self.say(format!("> {src}"), LogKind::In);
         // Statement by statement, like cmd::run (which stops at the first
@@ -507,6 +515,7 @@ impl App {
             // our own write must not look like an outside edit to poll_file
             self.file_mtime = self.doc.path.as_deref().and_then(mtime);
         }
+        ok
     }
 
     /// The app's own commands, which work on the view and not the document:
@@ -522,6 +531,38 @@ impl App {
             return Some(self.p3d.apply(&s[2..]).map(|()| self.p3d.describe()));
         }
         None
+    }
+
+    /// Undo: Cmd+Z and Edit > Undo, or the Line tool's `u` (`tool_u`).
+    /// When the newest undo step is a segment the active Line tool drew, its
+    /// point goes too, so the rubber band and a later `u` follow the drawing.
+    /// For `u` with any other step newest (the segment already undone, or
+    /// something else done since), the last point is dropped and nothing is
+    /// undone.
+    fn undo(&mut self, tool_u: bool) {
+        let rev = self.doc.rev;
+        let Some(pd) = self.pending.as_mut().filter(|pd| pd.tool == Tool::Line && !pd.picking_sel) else {
+            self.exec("U");
+            return;
+        };
+        if pd.seg_revs.last() != Some(&rev) {
+            if tool_u {
+                pd.pts.pop();
+                pd.seg_revs.clear();
+            } else {
+                self.exec("U");
+            }
+            return;
+        }
+        pd.seg_revs.pop();
+        pd.pts.pop();
+        self.exec("U");
+        // the doc is back to just after the segment before: that one is now
+        // the newest undo step again
+        let rev = self.doc.rev;
+        if let Some(r) = self.pending.as_mut().and_then(|pd| pd.seg_revs.last_mut()) {
+            *r = rev;
+        }
     }
 
     fn open(&mut self, p: &Path) {
@@ -574,7 +615,14 @@ impl App {
     }
 
     fn fit(&mut self) {
-        let bb = self.doc.bbox(true);
+        // everything drawn, as SVG export frames it: a solid's plan also
+        // shows the outlines of cut-away parts outside its material box
+        // (Doc::bbox stays material-only for INFO and dimension sizing).
+        // Not self.bboxes: on open, fit runs before the cache is rebuilt.
+        let mut bb = BBox::empty();
+        for e in self.doc.ents().filter(|e| self.doc.visible(e)) {
+            bb.union(&e.shape.draw_bbox());
+        }
         if bb.is_empty() {
             self.center = v2(50.0, 30.0);
             self.zoom = (self.view.width() as f64 / 140.0).max(0.01);
@@ -639,7 +687,7 @@ impl App {
             return;
         }
         let picking = t.needs_sel() && self.sel.is_empty();
-        self.pending = Some(Pending { tool: t, pts: vec![], picking_sel: picking, offset_d: None, offset_id: None });
+        self.pending = Some(Pending { tool: t, pts: vec![], picking_sel: picking, offset_d: None, offset_id: None, seg_revs: vec![] });
     }
 
     fn prompt(&self) -> String {
@@ -693,7 +741,22 @@ impl App {
         format!("#{}", fmt::ids(&self.sel))
     }
 
-    fn tool_point(&mut self, p: V2) {
+    /// The entity a pick tool (Trim, Offset) means: the one under the
+    /// unsnapped cursor for a click, the one at the point itself when typed.
+    /// A typed point that hits nothing says so.
+    fn pick_at(&mut self, p: V2, click: Option<V2>) -> Option<u32> {
+        let at = click.unwrap_or(p);
+        let id = snap::pick(&self.doc, at, 8.0 / self.zoom);
+        if id.is_none() && click.is_none() {
+            self.say(format!("! nothing to pick at {}", fmt::pt(at, 6)), LogKind::Err);
+        }
+        id
+    }
+
+    /// A point for the active tool: `p` is the (snapped or typed) point;
+    /// `click` is the raw cursor position when it came from a mouse click,
+    /// `None` when it was typed.
+    fn tool_point(&mut self, p: V2, click: Option<V2>) {
         let Some(pd) = self.pending.as_mut() else { return };
         if pd.picking_sel {
             return;
@@ -701,15 +764,25 @@ impl App {
         let tool = pd.tool;
         match tool {
             Tool::Line => {
-                pd.pts.push(p);
-                if pd.pts.len() >= 2 {
-                    let n = pd.pts.len();
-                    let (a, b) = (pd.pts[n - 2], pd.pts[n - 1]);
-                    if a.dist(b) > 1e-12 {
-                        self.exec(&format!("L {} {}", fmt::pt(a, 6), fmt::pt(b, 6)));
-                    } else {
-                        self.pending.as_mut().unwrap().pts.pop();
-                    }
+                let Some(&a) = pd.pts.last() else {
+                    pd.pts.push(p);
+                    return;
+                };
+                if a.dist(p) <= 1e-12 {
+                    return;
+                }
+                let before = self.doc.rev;
+                let ok = self.exec(&format!("L {} {}", fmt::pt(a, 6), fmt::pt(p, 6)));
+                let rev = self.doc.rev;
+                let Some(pd) = self.pending.as_mut() else { return };
+                if ok {
+                    pd.pts.push(p);
+                    pd.seg_revs.push(rev);
+                } else if let Some(r) = pd.seg_revs.last_mut().filter(|r| **r == before) {
+                    // A refused segment leaves the chain where it was. Its
+                    // rollback bumps doc.rev but adds no undo step, so the
+                    // segment before is still the newest one.
+                    *r = rev;
                 }
             }
             Tool::Poly => pd.pts.push(p),
@@ -791,8 +864,7 @@ impl App {
                 let Some(d) = pd.offset_d else { return };
                 match pd.offset_id {
                     None => {
-                        let raw = self.raw.unwrap_or(p);
-                        if let Some(id) = snap::pick(&self.doc, raw, 8.0 / self.zoom) {
+                        if let Some(id) = self.pick_at(p, click) {
                             self.pending.as_mut().unwrap().offset_id = Some(id);
                         }
                     }
@@ -803,9 +875,9 @@ impl App {
                 }
             }
             Tool::Trim => {
-                let raw = self.raw.unwrap_or(p);
-                if let Some(id) = snap::pick(&self.doc, raw, 8.0 / self.zoom) {
-                    self.exec(&format!("TR #{id} {}", fmt::pt(raw, 6)));
+                let at = click.unwrap_or(p);
+                if let Some(id) = self.pick_at(p, click) {
+                    self.exec(&format!("TR #{id} {}", fmt::pt(at, 6)));
                 }
             }
             Tool::Erase => {}
@@ -857,17 +929,19 @@ impl App {
             return true;
         }
         if low == "u" && matches!(pd.tool, Tool::Line | Tool::Poly) && !pd.pts.is_empty() {
-            let tool = pd.tool;
-            pd.pts.pop();
-            let left = pd.pts.len();
-            if tool == Tool::Line && left >= 1 {
-                self.exec("U");
+            if pd.tool == Tool::Line && pd.pts.len() >= 2 {
+                // take back the segment too, but only if it is still the
+                // newest undo step (not already undone, nothing done since)
+                self.undo(true);
+            } else {
+                pd.pts.pop();
+                pd.seg_revs.clear();
             }
             return true;
         }
         if cmd::is_pt(s) {
             match cmd::parse_pt(s, last) {
-                Ok(p) => self.tool_point(p),
+                Ok(p) => self.tool_point(p, None),
                 // not a point but a full command with coordinates, such as
                 // `C 5,5 3` or `3D four,dims`: let submit() run it
                 Err(_) if looks_like_command(s) => return false,
@@ -899,7 +973,7 @@ impl App {
                 pd.pts.clear();
                 self.exec(&format!("C {} {}", fmt::pt(c, 6), fmt::num(v, 6)));
             }
-            Tool::Line | Tool::Poly | Tool::Move | Tool::Copy if n >= 1 && dir.len() > 0.0 => self.tool_point(last + dir * v),
+            Tool::Line | Tool::Poly | Tool::Move | Tool::Copy if n >= 1 && dir.len() > 0.0 => self.tool_point(last + dir * v, None),
             Tool::Rotate if n == 1 => {
                 let c = pd.pts[0];
                 self.pending = None;
@@ -933,20 +1007,25 @@ impl App {
             return;
         }
         self.last_input = s.to_string();
-        // a whole-line view command keeps the active tool going
-        if let Some(r) = self.app_cmd(s) {
-            match r {
-                Ok(d) if d.is_empty() => {}
-                Ok(d) => {
-                    self.say(format!("> {s}"), LogKind::In);
-                    self.say(d, LogKind::Out);
+        // A view command that is the line's only statement (a comment may
+        // follow) keeps the active tool going. With more statements, exec()
+        // runs them one by one, view commands included.
+        let stmts: Vec<String> = cmd::split_statements(s).into_iter().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect();
+        if let [one] = stmts.as_slice() {
+            if let Some(r) = self.app_cmd(one) {
+                match r {
+                    Ok(d) if d.is_empty() => {}
+                    Ok(d) => {
+                        self.say(format!("> {s}"), LogKind::In);
+                        self.say(d, LogKind::Out);
+                    }
+                    Err(e) => {
+                        self.say(format!("> {s}"), LogKind::In);
+                        self.say(format!("! {one}: {e}"), LogKind::Err);
+                    }
                 }
-                Err(e) => {
-                    self.say(format!("> {s}"), LogKind::In);
-                    self.say(format!("! {e}"), LogKind::Err);
-                }
+                return;
             }
-            return;
         }
         if !s.contains(char::is_whitespace) {
             if let Some(t) = Tool::from_cmd(s) {
@@ -1003,14 +1082,8 @@ impl App {
                 v
             }
             (Tool::Offset, _) => match (pd.offset_d, pd.offset_id.and_then(|id| self.doc.get(id))) {
-                (Some(d), Some(e)) => {
-                    let a = offset(&e.shape, d);
-                    let b = offset(&e.shape, -d);
-                    match (a, b) {
-                        (Some(x), Some(y)) => vec![if x.dist_to(cur) <= y.dist_to(cur) { x } else { y }],
-                        (x, y) => x.or(y).into_iter().collect(),
-                    }
-                }
+                // the side the O command takes: the cursor's, or nothing
+                (Some(d), Some(e)) => rustcad_core::cmd::offset_toward(&e.shape, d, cur).into_iter().collect(),
                 _ => vec![],
             },
             _ => vec![],
@@ -1249,7 +1322,7 @@ impl App {
                     }
                 }
             } else if let Some(p) = self.cursor {
-                self.tool_point(p);
+                self.tool_point(p, Some(self.raw.unwrap_or(p)));
             }
         }
         if resp.clicked_by(PointerButton::Secondary) {
@@ -1430,7 +1503,7 @@ impl App {
             });
             ui.menu_button("Edit", |ui| {
                 if ui.add_enabled(self.doc.can_undo(), egui::Button::new("Undo  ⌘Z")).clicked() {
-                    self.exec("U");
+                    self.undo(false);
                 }
                 if ui.add_enabled(self.doc.can_redo(), egui::Button::new("Redo  ⇧⌘Z")).clicked() {
                     self.exec("REDO");
@@ -1487,7 +1560,7 @@ impl App {
             self.exec("REDO");
         }
         if sc(Modifiers::COMMAND, Key::Z) {
-            self.exec("U");
+            self.undo(false);
         }
         if sc(Modifiers::COMMAND | Modifiers::SHIFT, Key::S) {
             self.save(true);

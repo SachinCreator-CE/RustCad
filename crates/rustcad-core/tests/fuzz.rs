@@ -26,7 +26,7 @@ impl Rng {
 const CMDS: &[&str] = &[
     "L", "PL", "C", "A", "A3", "R", "PG", "T", "M", "CP", "RO", "SC", "MI", "E", "O", "TR", "X", "AR", "PA", "CL", "LA", "LAON", "LAOFF", "LS", "BB", "INFO", "D", "AREA",
     "ID", "INT", "U", "REDO", "HELP", "NEW", "Q", "", "l", "pl c", "H", "H 0,0 9,0 9,9 0,9 /", "CO", "CO #*", "X #*",
-    "DIM", "AD", "BOX", "CYL", "SPH", "EXT", "S", "UN", "SUB", "IX", "MZ", "RX", "RY", "N", "dim", "box",
+    "DIM", "AD", "BOX", "CYL", "SPH", "EXT", "S", "UN", "SUB", "IX", "MZ", "RX", "RY", "N", "dim", "box", "F", "CH", "EX", "f", "ch", "ex",
 ];
 /// Whole statements for the newer commands; picked often, and mostly run
 /// as written so that they get past argument checking.
@@ -42,6 +42,10 @@ const FULL: &[&str] = &[
     "MI #:DIM 0,0 1,1 m", "SC #:S 0,0 2", "CP #:S 10,0 2", "LS #d*", "E #:DIM", "RO #:S 3,3 45", "MI #b 0,0 1,0 m", "CP #pin 1,1",
     "EXT #* 2", "EXT #* 2 each", "EXT #1-3 1", "AR #$ 3 2 5 5", "AR #1 1 1 5 5", "PA #$ 0,0 3", "PA #1 0,0 4 90", "BB #b #pin", "INT #1 #2", "AREA #*", "CL #1 #2 walls",
     "CL #1 #2", "E #1 #2", "X #1 #2", "LS #$ #1", "MI #1 0,0 1,0 move", "MI #1 0,0 1,0 bogus", "LA \"my layer\"", "LS #@\"my layer\"", "CL #2 \"my layer\"",
+    "F #3 #7 1", "F #3 #7 0", "F #3 #7 1 14,0 1,9", "F #7 #3 0.5 9,1 -4,0", "F #3 #2 1 14,0 5,8", "F #3 #2 1 9,0 5,8", "F #4 #3 1", "F #3 #4 0.5 -4,0 0,4", "F #2 #4 1 8,5 -4,0",
+    "F #5 0.5", "F #5 1 3,4", "F #1 1", "F #9 1 30,5", "F #1-3 1", "F #* 1", "F #3 #6 1", "F #3 #b 1", "F #3 #d 1 0,0 1,1", "fillet #3 #7 2 =r",
+    "CH #3 #7 1", "CH #3 #7 1 2", "CH #3 #7 1 2 14,0 1,9", "CH #3 #7 0.5 14,0 1,9", "CH #1 1", "CH #1 1 2 10,10", "CH #5 0.5 0.5 3,4", "CH #9 1", "CH #3 #4 1", "chamfer #3 #7 1 =k",
+    "EX #7 1,9", "EX #5 6,0", "EX #5 0,0", "EX #4 4,0", "EX #3 15,0", "EX #3-7 1,9", "EX #2 8,5", "EX #6 1,1", "EX #b 40,0", "extend #7 0,10",
 ];
 const NUMS: &[&str] = &[
     "0", "1", "-1", "2.5", "10", "-10", "100", "360", "-360", "90", "1e9", "1e-9", "1e308", "-1e308", "1/0", "0/0", "pi", "2*pi", "3+4*2", "(1", "1)", "--1", "1e", ".", "-0",
@@ -224,7 +228,7 @@ fn random_commands_never_crash_and_files_round_trip() {
     if std::env::var("FUZZ_STATS").is_ok() {
         eprintln!("named={named} {ok_by_head:?}");
     }
-    for h in ["DIM", "AD", "BOX", "CYL", "SPH", "EXT", "S", "UN", "SUB", "IX", "MZ", "RX", "RY", "N", "X", "E", "MI", "SC"] {
+    for h in ["DIM", "AD", "BOX", "CYL", "SPH", "EXT", "S", "UN", "SUB", "IX", "MZ", "RX", "RY", "N", "X", "E", "MI", "SC", "F", "CH", "EX"] {
         assert!(ok_by_head.get(h).copied().unwrap_or(0) >= 3, "{h} rarely succeeds: {ok_by_head:?}");
     }
     assert!(named >= 20, "few =name statements succeed: {named}");

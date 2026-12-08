@@ -1,0 +1,24 @@
+// Perforated speaker grille: a round plate with a grid of holes.
+// Try: rustcad examples/grille.rcad -o grille.dxf -o grille.png
+
+LA plate 7
+LA holes 1
+
+// The plate and its four mounting holes.
+LA plate
+C 0,0 60 =rim
+C 0,52 2.5 =mount
+PA #mount 0,0 4 =mount
+
+// One perforation, then a 9 x 9 array on a 10 mm pitch.
+LA holes
+C -40,-40 3 =perf
+AR #perf 9 9 10 10 =perf
+
+// The corner holes come within 0.5 of the rim, too thin a web to punch:
+// erase them.
+// (#perf.N are the copies; the original #perf sits in a corner too.)
+E #perf #perf.8 #perf.72 #perf.80
+
+// Extrude the plate with every hole in one step: nested loops become holes.
+EXT #rim,mount*,perf* 2 =grille

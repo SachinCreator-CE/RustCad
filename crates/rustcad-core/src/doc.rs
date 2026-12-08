@@ -74,6 +74,7 @@ pub struct Doc {
     /// Colour given to new entities (0 = by layer).
     pub color: u8,
     ents: BTreeMap<u32, Entity>,
+    pub(crate) snap_index: std::sync::OnceLock<crate::snap::SnapIndex>,
     /// Folded name -> id, kept in step with `ents` (names are unique).
     names: HashMap<String, u32>,
     next_id: u32,
@@ -117,6 +118,7 @@ impl Doc {
             cur: 0,
             color: 0,
             ents: BTreeMap::new(),
+            snap_index: Default::default(),
             names: HashMap::new(),
             next_id: 1,
             last_pt: Default::default(),
@@ -136,6 +138,11 @@ impl Doc {
     }
     pub fn ids(&self) -> Vec<u32> {
         self.ents.keys().copied().collect()
+    }
+    /// The ids that exist from `a` to `b` (inclusive, either order), cheaply
+    /// however wide the range.
+    pub fn ids_in(&self, a: u32, b: u32) -> impl Iterator<Item = u32> + '_ {
+        self.ents.range(a.min(b)..=a.max(b)).map(|(k, _)| *k)
     }
     pub fn get(&self, id: u32) -> Option<&Entity> {
         self.ents.get(&id)
@@ -216,6 +223,7 @@ impl Doc {
     /// Set (or, with `None`, take out) the entity stored under `id`,
     /// keeping the name index in step. Every change to `ents` goes here.
     fn put(&mut self, id: u32, e: Option<Entity>) -> Option<Entity> {
+        self.snap_index.take();
         let old = self.ents.remove(&id);
         self.unindex(id, old.as_ref().and_then(|o| o.name.as_deref()));
         if let Some(e) = e {
@@ -264,6 +272,7 @@ impl Doc {
 
     pub fn set_shape(&mut self, id: u32, shape: Shape) {
         if self.ents.contains_key(&id) {
+            self.snap_index.take();
             self.touch(id);
             self.ents.get_mut(&id).unwrap().shape = shape;
         }

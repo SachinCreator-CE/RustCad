@@ -852,6 +852,9 @@ fn help_documents_working_commands() {
         "MZ #u1 5", "RX #u1 30", "RX #u1 30 1,2", "RY #u1 30", "RY #u1 30 1,2",
         "M #1 1,0", "M #1 0,0 1,1", "CP #1 1,0", "CP #1 0,0 1,1", "CP #1 1,0 3", "RO #1 0,0 45", "SC #1 0,0 2", "MI #1 0,0 0,1", "MI #1 0,0 0,1 m", "E #$",
         "O #pp 1", "O #pp 1 100,100", "L 50,0 50,10", "L 45,5 55,5", "TR #$ 54,5", "X #pp", "AR #4 2 2 5 5", "PA #4 0,0 4", "PA #4 0,0 4 180", "CL #4 other",
+        "L 0,0 10,0 =fa", "L 0,0 0,10 =fb", "F #fa #fb 1", "F #fa #fb 0 9,0 0,9", "PL 0,0 5,0 5,5 =f1", "F #f1 1", "PL 0,0 5,0 5,5 =f2", "F #f2 1 5,0",
+        "CH #fa #fb 1", "CH #fa #fb 1 2", "CH #fa #fb 1 9,0 0,9", "CH #fa #fb 0.5 1 9,0 0,9", "PL 0,0 5,0 5,5 =c1", "CH #c1 1", "CH #c1 0.5 0.5", "CH #c1 0.2 4.5,0", "CH #c1 0.1 0.2 0,0",
+        "L 60,0 70,0 =ex", "L 80,-1 80,1", "EX #ex 69,0",
         "LA", "LA walls", "LA walls 3", "LAOFF walls", "LAON walls", "CO 3", "CO 0", "CO #4 3", "CO #4 0",
         "LS", "LS #4", "BB", "BB #4", "INFO", "D 0,0 3,4", "AREA #4", "AREA #bx", "ID 1,1", "INT #*",
         "LS #1", "LS #1-7", "LS #1,5,4", "LS #*", "LS #$", "LS #@other", "LS #bx", "LS #u*", "LS #:S", "N #4 named", "N #named -", "C 0,0 1 =nm",
@@ -873,7 +876,7 @@ fn help_documents_working_commands() {
     // each command word HELP names is one the language knows
     let words = [
         "L", "PL", "C", "A", "A3", "R", "PG", "T", "H", "DIM", "AD", "BOX", "CYL", "SPH", "EXT", "S", "UN", "SUB", "IX", "MZ", "RX", "RY", "M", "CP", "RO", "SC", "MI", "E", "O", "TR", "X",
-        "AR", "PA", "CL", "LA", "LAON", "LAOFF", "CO", "LS", "BB", "INFO", "D", "AREA", "ID", "INT", "U", "REDO", "NEW", "OPEN", "SAVE", "EXPORT", "IMPORT", "N",
+        "AR", "PA", "CL", "LA", "LAON", "LAOFF", "CO", "LS", "BB", "INFO", "D", "AREA", "ID", "INT", "U", "REDO", "NEW", "OPEN", "SAVE", "EXPORT", "IMPORT", "N", "F", "CH", "EX",
     ];
     for w in words {
         assert!(cmd::HELP.contains(&format!("{w} ")) || cmd::HELP.contains(&format!("{w}\n")) || cmd::HELP.contains(&format!("| {w}")), "HELP misses {w}");
@@ -1025,9 +1028,9 @@ fn extrude_makes_nested_outlines_holes() {
     let mut d = doc("R -10,-10 20,20; H 0,0 10,0 10,10 0,10 / 2,2 4,2 4,4 2,4");
     assert_eq!(ok(&mut d, "EXT #* 1"), "+3");
     assert_close(mvol(&mut d, "#3"), 900.0 - 100.0 + 4.0, 1e-9);
-    // partly overlapping outlines are not nested
+    // partly overlapping outlines are not nested (and the reply says so)
     let mut d = doc("R 0,0 10,10; R 5,5 15,15");
-    assert_eq!(ok(&mut d, "EXT #* 1"), "+3-4");
+    assert_eq!(ok(&mut d, "EXT #* 1"), "+3-4 (#2 crosses #1: separate solids, not holes)");
 }
 
 #[test]
@@ -1225,4 +1228,1012 @@ fn inward_offset_larger_than_the_shape_is_refused() {
     let mut d = doc("PL 0,0 10,0 5,8 c");
     bad(&mut d, "O #1 -4");
     ok(&mut d, "O #1 2");
+}
+
+// ------------------------------------------------ second review round
+
+/// Lengths of the dimensions in a drawing, in order.
+fn dim_lens(d: &Doc) -> Vec<f64> {
+    d.ents().filter_map(|e| if let Shape::Dim { a, b, .. } = e.shape { Some(a.dist(b)) } else { None }).collect()
+}
+
+#[test]
+fn autodim_measures_the_geometry_not_labels_or_dims() {
+    let mut d = doc("R 0,0 10,8; T 1,9 0.3 \"TITLE\"; AD #*");
+    assert_eq!(dim_lens(&d), vec![10.0, 8.0]);
+    // again, with the first dimensions selected too: the same sizes
+    ok(&mut d, "AD #*");
+    assert_eq!(dim_lens(&d), vec![10.0, 8.0, 10.0, 8.0]);
+    // a solid by its real extent
+    let d = doc("BOX 0,0 120,80 10 =p; BOX -1,-1 30,81 12 -1 =cut; SUB #p #cut; T 0,90 5 \"P\"; AD #*");
+    assert_eq!(dim_lens(&d), vec![90.0, 80.0]);
+    // with nothing else selected, a dimension is measured itself
+    let d = doc("DIM 0,0 10,0 0 1; AD #1");
+    assert!(dim_lens(&d)[1] >= 10.0);
+}
+
+#[test]
+fn list_replies_stay_short() {
+    // a plate with 400 drilled holes: the holes are cyl() cuts, not 48-point loops
+    let mut d = doc("R 0,0 210,210 =o; C 10,10 3 =h; AR #h 20 20 10 10 =h; EXT #* 3 =plate");
+    let full = ok(&mut d, "LS! #plate");
+    assert!(full.len() < 20_000 && full.contains(" - cyl(10,10,0 3 3)"), "{}", full.len());
+    let cut = ok(&mut d, "LS #plate");
+    assert!(cut.len() < 400 && cut.contains("more chars; LS! #402 for all)") && cut.ends_with(" =plate"), "{cut}");
+    assert_close(vol(&mut d, "#plate"), 3.0 * (210.0 * 210.0 - 400.0 * ngon_area(3.0, CYL_N)), 1e-6);
+    // many objects: at most 500 lines, then where the rest are
+    let mut d = doc("C 0,0 1; CP #1 2,0 599");
+    let t = ok(&mut d, "LS");
+    assert_eq!(t.lines().count(), 501);
+    assert!(t.ends_with("\n... (100 more: LS #501-600)"), "{}", t.lines().last().unwrap());
+    assert_eq!(ok(&mut d, "LS!").lines().count(), 600);
+    // long lines: about 30 KB at most
+    let mut d = doc(&format!("T 0,0 1 \"{}\"; CP #1 0,2 99", "x".repeat(500)));
+    let t = ok(&mut d, "LS");
+    assert!(t.len() < 31_000 && t.contains("more: LS #"), "{}", t.len());
+    // intersections: at most 500 points
+    let mut d = doc("L 0,0 0,40; CP #1 1,0 29; L -1,0.5 40,0.5; CP #31 0,1 29");
+    let t = ok(&mut d, "INT #*");
+    assert!(t.ends_with(" ... (400 more; select fewer)"), "{}", &t[t.len() - 60..]);
+}
+
+#[test]
+fn offset_toward_a_point_never_takes_the_other_side() {
+    // the side picked can't be offset that far: an error, not the outside
+    for (s, o) in [
+        ("R 0,0 10,10", "O #1 6 5,5"),
+        ("C 0,0 3", "O #1 5 0,0"),
+        ("A 0,0 3 0 90", "O #1 5 0.5,0.5"),
+        ("PL 0,0 10,0 10,10", "O #1 20 5,3"),
+        ("PG 0,0 10 64", "O #1 11 0,0"),
+    ] {
+        let mut d = doc(s);
+        let e = bad(&mut d, o);
+        assert!(e.contains("can't be offset") && e.contains("toward"), "{s}; {o}: {e}");
+    }
+    // inward past a short edge: the inside outline or an error, never the outside
+    let mut d = doc("PL 0,0 10,0 10,9.5 9.5,10 0,10 c");
+    let o = cmd::run(&mut d, "O #1 1 5,5");
+    if o.ok {
+        let bb = ok(&mut d, "BB #2");
+        assert!(bb.starts_with("1,1 9,9"), "{bb}");
+    } else {
+        assert!(o.text.contains("toward 5,5"), "{}", o.text);
+    }
+    // the side that works, either winding
+    let mut d = doc("R 0,0 10,10");
+    ok(&mut d, "O #1 6 20,20; O #1 2 5,5");
+    assert_eq!(ok(&mut d, "LS #2,3"), "#2 PL -6,-6 16,-6 16,16 -6,16 c\n#3 PL 2,2 8,2 8,8 2,8 c");
+    let mut d = doc("PL 0,0 0,10 10,10 10,0 c; O #1 2 5,5; O #1 2 -5,5");
+    assert!(ok(&mut d, "BB #2").starts_with("2,2 8,8"));
+    assert!(ok(&mut d, "BB #3").starts_with("-2,-2 12,12"));
+    let mut d = doc("C 0,0 3; O #1 5 10,0; L 0,0 10,0; O #3 1 5,3; O #3 1 5,-3; PL 0,0 10,0 10,10; O #6 1 5,-3");
+    assert_eq!(ok(&mut d, "LS #2,4,5,7"), "#2 C 0,0 8\n#4 L 0,1 10,1\n#5 L 0,-1 10,-1\n#7 PL 0,-1 11,-1 11,10");
+}
+
+#[test]
+fn extrude_never_makes_a_crossing_outline_a_hole() {
+    // a bar across the slot of a U plate: two solids, and the reply says why
+    let mut d = doc("PL 0,0 10,0 10,10 7,10 7,3 3,3 3,10 0,10 c; R 1,6 9,8");
+    let t = ok(&mut d, "EXT #* 1");
+    assert!(t.starts_with("+3-4") && t.contains("#2 crosses #1"), "{t}");
+    assert_close(vol(&mut d, "#3"), 72.0, 1e-9);
+    assert_close(vol(&mut d, "#4"), 16.0, 1e-9);
+    // a many-pointed outline poking out at a single point (not one of every few)
+    let mut pts: Vec<String> = (0..130).map(|i| {
+        let a = i as f64 / 130.0 * std::f64::consts::TAU;
+        format!("{},{}", 5.0 + 3.0 * a.cos(), 5.0 + 3.0 * a.sin())
+    }).collect();
+    pts[1] = "5,12".into();
+    let mut d = doc(&format!("R 0,0 10,10; PL {} c", pts.join(" ")));
+    assert!(ok(&mut d, "EXT #* 1").starts_with("+3-4"));
+    assert_close(vol(&mut d, "#3"), 100.0, 1e-9);
+}
+
+#[test]
+fn extrude_holes_add_up_however_they_overlap() {
+    // a doubled hole is still one hole, and the reply says the copy was skipped
+    let mut d = doc("R 0,0 10,10; C 5,5 3; C 5,5 3");
+    let t = ok(&mut d, "EXT #* 1");
+    assert_eq!(t, "+4 (#3 repeat other outlines: skipped)");
+    assert_close(vol(&mut d, "#4"), 100.0 - ngon_area(3.0, CYL_N), 1e-6);
+    // overlapping drills make one slot, not a lens of solid between them
+    let mut d = doc("R 0,0 10,10; C 4,5 2; C 6,5 2; EXT #* 10");
+    let lens = 2.0 * 4.0 * (0.5f64).acos() - 0.5 * 2.0 * 12f64.sqrt();
+    let union = 2.0 * std::f64::consts::PI * 4.0 - lens;
+    assert_close(vol(&mut d, "#4"), 10.0 * (100.0 - union), 2e-3);
+    // a smaller drill crossing a bigger one: still both holes
+    let mut d = doc("R 0,0 10,10; C 4,5 2; C 5.5,5 1.5; EXT #* 1");
+    assert!(vol(&mut d, "#4") > 84.7 && vol(&mut d, "#4") < 84.9);
+    // an island inside a hole is solid again
+    let mut d = doc("R 0,0 20,20; C 10,10 5; C 10,10 2; EXT #* 1");
+    assert_eq!(sel(&mut d, "#:S"), vec![4, 5]);
+    assert_close(mvol(&mut d, "#:S"), 400.0 - ngon_area(5.0, CYL_N) + ngon_area(2.0, CYL_N), 1e-9);
+}
+
+#[test]
+fn extrude_nests_in_any_outer_loop_of_a_fill() {
+    // a circle in the fill's smaller square is a hole there
+    let mut d = doc("H 0,0 10,0 10,10 0,10 / 20,0 25,0 25,5 20,5; C 22.5,2.5 1; EXT #* 1");
+    assert_eq!(sel(&mut d, "#:S"), vec![3]);
+    assert_close(vol(&mut d, "#3"), 125.0 - ngon_area(1.0, CYL_N), 1e-6);
+    // one in the fill's own hole is not cut from the fill: it is solid
+    let mut d = doc("H 0,0 10,0 10,10 0,10 / 2,2 8,2 8,8 2,8; C 5,5 1; EXT #* 1");
+    assert_eq!(sel(&mut d, "#:S"), vec![3, 4]);
+    assert_close(mvol(&mut d, "#:S"), 64.0 + ngon_area(1.0, CYL_N), 1e-9);
+}
+
+#[test]
+fn subtracting_a_tool_that_misses_says_so() {
+    let mut d = doc("BOX 0,0 100,50 5 =p; CYL 500,500 5 10 =far; CYL 50,25 5 10 20 =high; CYL 10,10 2 10 -1 =hit");
+    assert_eq!(ok(&mut d, "SUB #p #far,high,hit"), "~1 -2-4 (#2-3 misses #1: nothing removed)");
+    assert_eq!(ok(&mut d, "LS #p"), "#1 S box(0,0,0 100,50,5) - cyl(10,10,-1 2 10) =p");
+    // a tool that only touches a face removes nothing either
+    let mut d = doc("BOX 0,0 10,10 5; BOX 10,0 20,10 5; BOX 2,2 4,4 9");
+    assert_eq!(ok(&mut d, "SUB #1 #2,3"), "~1 -2-3 (#2 misses #1: nothing removed)");
+}
+
+#[test]
+fn extrude_with_two_selections_says_how_to_combine_them() {
+    let mut d = doc("R 0,0 10,8 =o; O #o -0.2 =i");
+    assert!(bad(&mut d, "EXT #o #i 2.7").contains("combine several as #a,b"));
+    assert!(bad(&mut d, "M #o #i 1,0").contains("combine several as #a,b"));
+    assert_eq!(ok(&mut d, "EXT #o,i 2.7"), "+3");
+}
+
+#[test]
+fn arrays_refuse_copies_stacked_on_the_original() {
+    let mut d = doc("C 10,0 1 =c");
+    for s in ["PA #c 0,0 4 720", "PA #c 0,0 3 -540", "PA #c 0,0 3 0", "AR #c 3 2 5 0", "AR #c 2 1 0 5"] {
+        bad(&mut d, s);
+    }
+    assert_eq!(ok(&mut d, "PA #c 0,0 4 360; PA #c 0,0 3 -180; AR #c 3 1 5 0"), "+2-4\n+5-6\n+7-8");
+}
+
+#[test]
+fn info_gives_the_extent_bb_gives() {
+    for s in ["BOX 0,0 10,10 10; BOX -1,-1 11,11 5 5; SUB #1 #2", "BOX 0,0 10,10 10; BOX 5,-1 11,11 12 -1; SUB #1 #2"] {
+        let mut d = doc(s);
+        let bb = ok(&mut d, "BB");
+        let info = ok(&mut d, "INFO");
+        let (xy, z) = (bb.split(" w=").next().unwrap(), bb.split(" z=").nth(1).unwrap().split(' ').next().unwrap());
+        assert!(info.contains(&format!("bb={xy}")) && info.ends_with(&format!(" z={z}")), "{bb} / {info}");
+    }
+}
+
+#[test]
+fn area_totals_lengths_too() {
+    let mut d = doc("L 0,0 10,0; L 0,0 0,5; C 0,0 1");
+    assert!(ok(&mut d, "AREA #1 #2").ends_with("\ntotal=15"));
+    assert!(ok(&mut d, "AREA #1 #3").ends_with("\ntotal a=3.1416 len=10"));
+}
+
+#[test]
+fn a_typed_open_leaves_the_drawing_saved() {
+    let p = out_dir().join("open_clean.rcad");
+    let mut d = doc(&format!("C 0,0 5; SAVE {}", p.display()));
+    ok(&mut d, "NEW; L 0,0 1,1");
+    ok(&mut d, &format!("OPEN {}", p.display()));
+    assert!(!d.is_dirty());
+    assert_eq!(d.len(), 1);
+}
+
+#[test]
+fn import_with_a_name_renames_whatever_the_file_called_them() {
+    let p = out_dir().join("imp_names.rcad");
+    std::fs::write(&p, "C 0,0 1\nC 1,0 1 =x.1\nC 2,0 1 =keep\n").unwrap();
+    let mut d = Doc::new();
+    ok(&mut d, &format!("IMPORT {} =x", p.display()));
+    assert_eq!((1..=3).map(|i| name_of(&d, i).unwrap()).collect::<Vec<_>>(), ["x.1", "x.2", "x.3"]);
+    // a name held outside the import still blocks it
+    let mut d = doc("L 0,0 1,1 =x.2");
+    bad(&mut d, &format!("IMPORT {} =x", p.display()));
+}
+
+#[test]
+fn wide_id_ranges_cost_nothing() {
+    let mut d = doc("C 0,0 1; C 1,0 1; C 2,0 1; E #2");
+    let t = std::time::Instant::now();
+    assert_eq!(sel(&mut d, "#4294967295-1,1-4294967295"), vec![1, 3]);
+    assert_eq!(ok(&mut d, "E #1-4294967295,1-4294967295,1-4294967295"), "-1,3");
+    assert!(t.elapsed().as_secs_f64() < 1.0, "{:?}", t.elapsed());
+}
+
+#[test]
+fn a_polyline_of_one_point_is_refused_but_old_files_still_load() {
+    let mut d = Doc::new();
+    assert!(bad(&mut d, "PL 0,0 0,0").contains("zero-length"));
+    bad(&mut d, "PL 1,1 1,1 1,1 c");
+    let p = out_dir().join("one_point_pl.rcad");
+    std::fs::write(&p, "PL 0,0 0,0\nL 0,0 1,0\n").unwrap();
+    let (mut d, _) = io::load(&p).unwrap();
+    assert_eq!(d.len(), 2);
+    // exploding it leaves nothing: no empty "+" in the reply
+    assert_eq!(ok(&mut d, "X #1"), "-1");
+}
+
+#[test]
+fn help_shows_every_transform_ls_prints() {
+    assert!(cmd::HELP.contains("sc(f [x,y,z]) xf("));
+    let mut d = doc("S cyl(0,0,0 5 10 7) =c; MI #c 1,0 1,1 m");
+    assert!(ok(&mut d, "LS #c").contains("| xf("));
+}
+
+#[test]
+fn a_round_plate_with_very_many_holes_still_extrudes() {
+    // past CIRCLE_CUTS the holes of a disc are loops of its profile, not one cut each
+    let mut d = doc("C 0,0 750; C -500,-500 1; AR #2 101 101 10 10");
+    assert_eq!(ok(&mut d, "EXT #* 1"), "+10203");
+    assert_close(vol(&mut d, "#10203"), ngon_area(750.0, CYL_N) - 10201.0 * ngon_area(1.0, CYL_N), 1e-9);
+    // a few stay exact cyl() cuts of the cyl() plate
+    let mut d = doc("C 0,0 50; C -20,0 1; AR #2 3 1 20 0; EXT #* 2");
+    assert!(ok(&mut d, "LS #$").starts_with("#5 S cyl(0,0,0 50 2) - cyl(-20,0,0 1 2)"));
+    assert_close(vol(&mut d, "#5"), 2.0 * (ngon_area(50.0, CYL_N) - 3.0 * ngon_area(1.0, CYL_N)), 1e-9);
+    // more overlapping holes than a solid may have terms: the rest are loops too
+    let mut d = doc("R -600,-600 600,600; C -500,-500 1; AR #2 101 101 1.5 1.5");
+    assert_eq!(ok(&mut d, "EXT #* 1"), "+10203");
+}
+
+#[test]
+fn extrude_says_when_an_outline_crosses_out_of_another() {
+    // a drill on the edge sticks out of the plate's box; a bar meets the slot's sides at its corners
+    for s in ["R 0,0 10,10; C 10,5 2", "PL 0,0 10,0 10,10 7,10 7,3 3,3 3,10 0,10 c; PL 1,5 3,5 5,5 5,6 3,6 1,6 c"] {
+        let mut d = doc(s);
+        assert_eq!(ok(&mut d, "EXT #* 1"), "+3-4 (#2 crosses #1: separate solids, not holes)", "{s}");
+    }
+    // two the same size overlap just the same; an island crossing a bar in its hole too
+    for (s, want) in [
+        ("R 0,0 10,10; R 5,5 15,15", "+3-4 (#2 crosses #1: separate solids, not holes)"),
+        ("C 0,0 10; C 10,0 10", "+3-4 (#2 crosses #1: separate solids, not holes)"),
+        ("R 0,0 10,10; R 2,2 8,8; R 3,3 7,7; R 2,4 8,6", "+5-7 (#4 crosses #3: separate solids, not holes)"),
+        // one outline drawn from another corner, or with a vertex mid-edge: not a repeat, but no hole either
+        ("R 0,0 10,10; PL 10,10 0,10 0,0 10,0 c", "+3-4 (#2 crosses #1: separate solids, not holes)"),
+        ("R 0,0 10,10; PL 0,0 10,0 10,10 0,10 0,5 c", "+3-4 (#2 crosses #1: separate solids, not holes)"),
+        // a circle out of a bigger one by 0.002, between the points both are drawn with
+        ("C 26.8828,81.2418 7.331241; C 29.3955,79.5599 4.309378", "+3-4 (#2 crosses #1: separate solids, not holes)"),
+        ("C 0,0 5; PG 0,0 5.001 100", "+3-4 (#2 crosses #1: separate solids, not holes)"),
+    ] {
+        let mut d = doc(s);
+        assert_eq!(ok(&mut d, "EXT #* 1"), want, "{s}");
+    }
+    // touching from outside (an edge, a point) or from inside: no note
+    for (s, want) in [
+        ("C 0,0 10; C 20,0 10", "+3-4"),
+        ("C 0,0 10; C 5,0 5", "+3"),
+        ("R 0,0 10,10; R 2,2 8,8; R 3,3 7,7; R 3,3 5,5", "+5-6"),
+        ("R 0,0 10,10; R 10,2 15,8", "+3-4"),
+        ("R 0,0 10,10; C 12,5 2", "+3-4"),
+        ("R 0,0 10,10; PL 10,5 13,2 13,8 c", "+3-4"),
+        ("R 0,0 10,10; R 0,2 5,8", "+3"),
+        ("R 0,0 10,10; C 5,5 5", "+3"),
+        ("R 0,0 10,10; PL 5,0 10,5 5,10 0,5 c", "+3"),
+        ("R 0,0 10,10; R 2,2 8,8", "+3"),
+        ("PL 0,0 10,0 10,10 7,10 7,3 3,3 3,10 0,10 c; R 4,5 6,9", "+3-4"),
+        // corners on the circle itself (not on the points it is drawn with): a hole in the exact cyl
+        ("C 0,0 5; R -3,-4 3,4", "+3"),
+        ("C 1000,1000 5; R 997,996 1003,1004", "+3"),
+        ("C 0,0 5; PG 0,0 5 100", "+3"),
+    ] {
+        let mut d = doc(s);
+        assert_eq!(ok(&mut d, "EXT #* 1"), want, "{s}");
+    }
+}
+
+#[test]
+fn the_ls_hint_names_only_the_rest_of_the_selection() {
+    // circles and lines interleaved: the rest of #:C is every other id
+    let mut d = doc("C 0,0 1; L 0,0 1,1; CP #1,2 2,0 599");
+    let t = ok(&mut d, "LS #:C");
+    let last = t.lines().last().unwrap();
+    assert!(last.len() < 260, "{last}");
+    let (head, rest) = last.split_once(": LS ").unwrap();
+    assert!(head.starts_with("... (100 more; the next "), "{last}");
+    let n: usize = head["... (100 more; the next ".len()..].parse().unwrap();
+    let ids = sel(&mut d, rest.trim_end_matches(')'));
+    assert_eq!(ids.len(), n);
+    assert_eq!(ids, (0..n as u32).map(|k| 1001 + 2 * k).collect::<Vec<_>>());
+    // a rest that is short to name is named in full
+    let mut d = doc("C 0,0 1; CP #1 2,0 599");
+    let t = ok(&mut d, "LS #1-500,510-520,530-540");
+    assert!(t.ends_with("\n... (22 more: LS #510-520,530-540)"), "{}", t.lines().last().unwrap());
+}
+
+#[test]
+fn a_selection_where_a_number_goes_hints_at_combining_only_after_a_selection() {
+    let mut d = doc("C 0,0 1 =c");
+    for (s, want) in [("C 0,0 #1", "a number"), ("L 0,0 #c", "a point"), ("C #1 2", "a point"), ("PL 0,0 1,1 #1", "a point")] {
+        let e = bad(&mut d, s);
+        assert!(e.contains(&format!("is a selection where {want} goes")) && !e.contains("combine"), "{s}: {e}");
+    }
+    assert!(bad(&mut d, "M #c #c 1,0").contains("combine several as #a,b"));
+    assert!(bad(&mut d, "EXT #c #c 1").contains("combine several as #a,b"));
+    // a stray selection in a count, factor, height or later point is no second selection
+    for s in ["CP #c 1,0 #c", "SC #c 0,0 #c", "EXT #c 1 #c", "M #c 1,0 #c", "M #c @#c", "RO #c 0,0 #c"] {
+        let e = bad(&mut d, s);
+        assert!(!e.contains("combine"), "{s}: {e}");
+    }
+}
+
+#[test]
+fn many_crossing_outlines_keep_extrude_quick_and_its_reply_short() {
+    let limit = if cfg!(debug_assertions) { 60.0 } else { 5.0 };
+    // five chained overlapping circles: three pairs named, then "and others"
+    let mut d = doc("C 0,0 10; C 5,0 10.1; C 10,0 10.2; C 15,0 10.3; C 20,0 10.4");
+    assert_eq!(ok(&mut d, "EXT #* 1"), "+6-10 (#1 crosses #2, #1 crosses #3, #1 crosses #4 and others: separate solids, not holes)");
+    // 10000 circles that all overlap, each a little bigger than the last: too many to check
+    let s: Vec<String> = (0..10_000).map(|i| format!("C {},0 {}", i as f64 * 0.01, 100.0 + i as f64 * 0.001)).collect();
+    let mut d = doc(&s.join("; "));
+    let t = std::time::Instant::now();
+    assert_eq!(ok(&mut d, "EXT #* 1"), "+10001-20000");
+    assert!(t.elapsed().as_secs_f64() < limit, "took {:?}", t.elapsed());
+    // a grid of overlapping holes, all of them solids
+    let mut d = doc("C 0,0 6; C 5,0 6.1; AR #1,2 50 100 10 10");
+    let t = std::time::Instant::now();
+    assert_eq!(ok(&mut d, "EXT #* 1"), "+10001-20000");
+    assert!(t.elapsed().as_secs_f64() < limit, "took {:?}", t.elapsed());
+    // thin strips side by side whose boxes all overlap but which never cross: no note
+    let s: Vec<String> = (0..3000).map(|i| format!("PL {i},0 {},3000 {}.5,3000 {i}.5,0 c", i + 3000, i + 3000)).collect();
+    let mut d = doc(&s.join("; "));
+    let t = std::time::Instant::now();
+    assert_eq!(ok(&mut d, "EXT #* 1"), "+3001-6000");
+    assert!(t.elapsed().as_secs_f64() < limit, "took {:?}", t.elapsed());
+    // 70 such strips with a pair of crossing squares after them: the note is still there
+    let s: Vec<String> = (0..70).map(|i| format!("PL {},0 {},100 {},100 {},0 c", i as f64 * 0.1, i as f64 * 0.1 + 50.0, i as f64 * 0.1 + 50.05, i as f64 * 0.1 + 0.05)).collect();
+    let mut d = doc(&format!("{}; R 60,40 70,50; R 65,45 75,55", s.join("; ")));
+    assert_eq!(ok(&mut d, "EXT #* 1"), "+73-144 (#72 crosses #71: separate solids, not holes)");
+}
+
+#[test]
+fn the_crossing_note_does_not_depend_on_where_the_shapes_sit() {
+    // two crossing circles left or right of 64 strips whose boxes all overlap
+    let strips: Vec<String> = (0..64).map(|i| format!("PL {i},0 {},3000 {}.5,3000 {i}.5,0 c", i + 3000, i + 3000)).collect();
+    for x in [-100.0, 1e6] {
+        let mut d = doc(&format!("{}; C {x},0 5; C {x},3 5", strips.join("; ")));
+        assert_eq!(ok(&mut d, "EXT #* 1"), "+67-132 (#66 crosses #65: separate solids, not holes)", "{x}");
+    }
+    // the same pair beside a field of 2500 slots: one reply either side
+    let field: Vec<String> = (0..2500).map(|k| {
+        let (x, y) = ((k / 50) as f64 * 3.0, (k % 50) as f64 * 6.5);
+        format!("PL {x},{y} {},{} {},{} {},{} c", x + 5.0, y + 5.0, x + 5.8, y + 4.2, x + 0.8, y - 0.8)
+    }).collect();
+    let replies: Vec<String> = [-50.0, 500.0]
+        .iter()
+        .map(|x| {
+            let mut d = doc(&format!("{}; C {x},0 5; C {x},3 5", field.join("; ")));
+            ok(&mut d, "EXT #* 1")
+        })
+        .collect();
+    assert_eq!(replies[0], replies[1]);
+    assert!(replies[0].starts_with("+2503-5004"), "{}", replies[0]);
+}
+
+#[test]
+fn shapes_in_each_others_boxes_but_not_inside_keep_extrude_quick() {
+    let limit = if cfg!(debug_assertions) { 60.0 } else { 5.0 };
+    // nested L brackets, slotted square bands and diagonal strips: every box holds the smaller ones
+    let chev: Vec<String> = (0..3000).map(|i| format!("PL {i},{i} 4000,{i} 4000,{i}.5 {i}.5,{i}.5 {i}.5,4000 {i},4000 c")).collect();
+    let bands: Vec<String> = (0..3000)
+        .map(|i| {
+            let (a, b) = (10 + 2 * i, 11 + 2 * i);
+            format!("PL -{b},-{b} {b},-{b} {b},{b} 0.5,{b} 0.5,{a} {a},{a} {a},-{a} -{a},-{a} -{a},{a} -0.5,{a} -0.5,{b} -{b},{b} c")
+        })
+        .collect();
+    let diag: Vec<String> = (0..3000).map(|i| format!("PL {},{i} {},{} {}.5,{} {}.5,{i} c", 3 * i, 12010 - i, 12010 - 3 * i, 12010 - i, 12010 - 3 * i, 3 * i)).collect();
+    for s in [chev, bands, diag] {
+        let mut d = doc(&s.join("; "));
+        let t = std::time::Instant::now();
+        assert_eq!(ok(&mut d, "EXT #* 1"), "+3001-6000");
+        assert!(t.elapsed().as_secs_f64() < limit, "took {:?}", t.elapsed());
+    }
+}
+
+/// A closed polyline through these points.
+fn pl(pts: &[(f64, f64)]) -> String {
+    let p: Vec<String> = pts.iter().map(|(x, y)| format!("{x:.6},{y:.6}")).collect();
+    format!("PL {} c", p.join(" "))
+}
+
+#[test]
+fn the_crossing_note_does_not_depend_on_layout_or_order() {
+    // two crossing circles, then 290 strips of 40 edges side by side or stacked so that all their boxes overlap
+    let strips = |stack: bool| -> Vec<String> {
+        (0..290)
+            .map(|k| {
+                let (x0, y0) = if stack { (0.0, k as f64 * 0.5) } else { (k as f64 * 300.0, 0.0) };
+                let mut p: Vec<(f64, f64)> = (0..20).map(|i| (x0 + i as f64 * 10.0, y0 + i as f64 * 10.0)).collect();
+                let back: Vec<(f64, f64)> = p.iter().rev().map(|&(x, y)| (x, y + 0.2)).collect();
+                p.extend(back);
+                pl(&p)
+            })
+            .collect()
+    };
+    for stack in [false, true] {
+        let mut d = doc(&format!("C -50,0 5; C -44,0 5; {}", strips(stack).join("; ")));
+        assert_eq!(ok(&mut d, "EXT #* 1"), "+293-584 (#2 crosses #1: separate solids, not holes)", "{stack}");
+    }
+    // a chain of six crossing circles drawn left to right, or mirrored: the same pairs are named
+    for dir in [1.0, -1.0] {
+        let s: Vec<String> = (0..6).map(|i| format!("C {},0 5", dir * i as f64 * 8.0)).collect();
+        let mut d = doc(&s.join("; "));
+        assert_eq!(ok(&mut d, "EXT #* 1"), "+7-12 (#2 crosses #1, #3 crosses #2, #4 crosses #3 and others: separate solids, not holes)", "{dir}");
+    }
+}
+
+#[test]
+fn long_edges_and_spiky_outlines_keep_extrude_quick() {
+    let limit = if cfg!(debug_assertions) { 60.0 } else { 5.0 };
+    let timed = |s: &str, want: &str| {
+        let mut d = doc(s);
+        let t = std::time::Instant::now();
+        assert_eq!(ok(&mut d, "EXT #* 1"), want);
+        assert!(t.elapsed().as_secs_f64() < limit, "{want}: took {:?}", t.elapsed());
+    };
+    // a thin comb of 4990 long diagonal teeth, and in its box (not touching it) one of 7490
+    // long level teeth, or a plate with as many notches holding the comb as a hole
+    let mut comb = vec![(-5.0, 1.0)];
+    for k in 0..4990 {
+        let c = 1.0 + k as f64 * 0.01;
+        comb.extend([(0.0, c), (1000.0, 1000.0 + c), (1000.0, 1000.005 + c), (0.0, c + 0.005)]);
+    }
+    comb.push((-5.0, 1.0 + 4989.0 * 0.01 + 0.005));
+    let teeth = |right: f64| -> Vec<(f64, f64)> {
+        let pitch = 900.0 / 7490.0;
+        (0..7490)
+            .flat_map(|k| {
+                let (yb, yt) = (k as f64 * pitch, k as f64 * pitch + pitch * 0.6);
+                [(right, yb), (yt + 5.0, yb), (yt + 5.0, yt), (right, yt)]
+            })
+            .collect()
+    };
+    let mut level = vec![(1010.0, 0.0)];
+    level.extend(teeth(1000.0));
+    level.push((1010.0, 899.95));
+    timed(&format!("{}; {}", pl(&comb), pl(&level)), "+3-4");
+    let mut plate = vec![(-20.0, -20.0), (1020.0, -20.0)];
+    plate.extend(teeth(1020.0));
+    plate.extend([(1020.0, 1200.0), (-20.0, 1200.0)]);
+    timed(&format!("{}; {}", pl(&plate), pl(&comb)), "+3");
+    // 1000 nested 16-gons around 20 outlines of 4000 points whose last few spike out of them all
+    let ngon = |r: f64, n: usize, c: (f64, f64)| -> Vec<(f64, f64)> { (0..n).map(|i| (c.0 + r * (i as f64 * std::f64::consts::TAU / n as f64).cos(), c.1 + r * (i as f64 * std::f64::consts::TAU / n as f64).sin())).collect() };
+    let mut s: Vec<String> = (0..1000).map(|k| pl(&ngon(100.0 - k as f64 * 0.01, 16, (0.0, 0.0)))).collect();
+    for m in 0..20 {
+        let mut p = ngon(80.0 - m as f64 * 0.25, 4000, (0.0, 0.0));
+        for (i, q) in p.iter_mut().enumerate().take(3998).skip(3972) {
+            *q = (81.3 + (i % 2) as f64 * 0.01, 81.3);
+        }
+        s.push(pl(&p));
+    }
+    timed(&s.join("; "), "+1021-1540");
+    // 3000 triangles on one hypotenuse, and 4 sawtooth outlines of 10000 points that touch it
+    // at every 157th point and are otherwise just outside it
+    let mut s: Vec<String> = (0..3000).map(|k| pl(&[(1.0, 0.0), (0.0, 1.0), (-1.0 - k as f64 * 0.01, -1.0 - k as f64 * 0.013)])).collect();
+    for m in 0..4 {
+        let (t0, t1) = (0.05 + 0.22 * m as f64, 0.25 + 0.22 * m as f64);
+        let mut p: Vec<(f64, f64)> = (0..9999)
+            .map(|i| {
+                let t = t0 + (t1 - t0) * i as f64 / 9998.0;
+                let h = if i % 157 == 0 { 0.0 } else { 0.002 * (1 + i % 3) as f64 };
+                (t + h, 1.0 - t + h)
+            })
+            .collect();
+        p.push(((t0 + t1) / 2.0 + 0.3, 1.0 - (t0 + t1) / 2.0 + 0.3));
+        s.push(pl(&p));
+    }
+    timed(&s.join("; "), "+3005-4508");
+    // a comb of 10000 slanted teeth, with 299 32-gons in the empty corner of its box,
+    // or with 2000 tiny 16-gons inside its teeth
+    let mut comb = Vec::new();
+    for i in 0..10_000 {
+        let x = i as f64 * 0.01;
+        comb.extend([(x, 0.0), (x + 50.0, 100.0), (x + 50.005, 100.0), (x + 0.005, 0.0)]);
+    }
+    comb.extend([(100.0, 0.0), (100.0, -1.0), (0.0, -1.0)]);
+    let corner: Vec<String> = (0..1600)
+        .map(|k| (0.8 + 0.75 * (k / 40) as f64, 70.0 + 0.75 * (k % 40) as f64))
+        .filter(|&(x, y)| x + 0.4 < (y - 0.4) / 2.0 && y < 99.5)
+        .take(299)
+        .map(|c| pl(&ngon(0.3, 32, c)))
+        .collect();
+    timed(&format!("{}; {}", pl(&comb), corner.join("; ")), "+301-600");
+    let inside: Vec<String> = (0..2000).map(|i| pl(&ngon(0.001, 16, ((i * 5) as f64 * 0.01 + 25.0025, 50.0)))).collect();
+    timed(&format!("{}; {}", pl(&comb), inside.join("; ")), "+2002");
+}
+
+#[test]
+fn outlines_running_close_along_each_other_keep_extrude_quick() {
+    let limit = if cfg!(debug_assertions) { 60.0 } else { 5.0 };
+    let timed = |s: &str, want: &str| {
+        let mut d = doc(s);
+        let t = std::time::Instant::now();
+        assert_eq!(ok(&mut d, "EXT #* 1"), want);
+        assert!(t.elapsed().as_secs_f64() < limit, "{want}: took {:?}", t.elapsed());
+    };
+    // n points zigzagging across x = 0..100 between y = 0 and 100, raised by dy
+    let zig = |n: usize, dy: f64| -> Vec<(f64, f64)> { (0..n).map(|i| (i as f64 * 100.0 / n as f64, dy + if i % 2 == 1 { 100.0 } else { 0.0 })).collect() };
+    let strip = |n: usize, dy: f64, th: f64| -> String {
+        let mut p = zig(n, dy);
+        p.extend(zig(n, dy + th).into_iter().rev());
+        pl(&p)
+    };
+    // 300 thin strips of 166 long edges stacked 0.01 apart: each runs close along all the others
+    let s: Vec<String> = (0..300).map(|k| strip(83, k as f64 * 0.01, 0.004)).collect();
+    timed(&s.join("; "), "+301-600");
+    // a crossing pair listed after 298 of them is still named
+    timed(&format!("{}; R 200,0 210,10; R 205,5 215,15", s[..298].join("; ")), "+301-600 (#300 crosses #299: separate solids, not holes)");
+    // two such strips of 20000 edges; a band of 20000 edges holding one as a hole
+    timed(&format!("{}; {}", strip(10_000, 0.0, 0.004), strip(10_000, 0.02, 0.004)), "+3-4");
+    let mut band = zig(10_000, -0.01);
+    band.extend(zig(10_000, 0.014).into_iter().rev());
+    timed(&format!("{}; {}", pl(&band), strip(10_000, 0.0, 0.004)), "+3");
+}
+
+#[test]
+fn a_crossing_outline_is_never_a_hole_however_far_the_plate_reaches() {
+    // a plate with a serrated left side and a notch at the top, with or without two long
+    // arms; a 100-gon inside it but for one vertex poking into the notch
+    let plate = |far: f64| -> Vec<(f64, f64)> {
+        let mut p = vec![(0.0, 0.0), (10.0, 0.0)];
+        if far > 0.0 {
+            p.extend([(far, 0.0), (far, 1.0), (10.0, 1.0)]);
+        }
+        p.extend([(10.0, 10.0), (7.0, 10.0), (7.0, 8.5), (6.0, 8.5), (6.0, 10.0)]);
+        if far > 0.0 {
+            p.extend([(5.0, 10.0), (5.0, far), (4.0, far), (4.0, 10.0)]);
+        }
+        p.push((0.0, 10.0));
+        p.extend((0..200).map(|i| (if i % 2 == 0 { 0.01 } else { 0.0 }, 10.0 - 10.0 * (i as f64 + 0.5) / 200.0)));
+        p
+    };
+    let blob = |m: usize| -> Vec<(f64, f64)> {
+        let a0 = std::f64::consts::PI / 3.0 - std::f64::consts::TAU * (m - 3) as f64 / m as f64;
+        let mut p: Vec<(f64, f64)> = (0..m).map(|i| (5.0 + 3.0 * (a0 + std::f64::consts::TAU * i as f64 / m as f64).cos(), 5.0 + 3.0 * (a0 + std::f64::consts::TAU * i as f64 / m as f64).sin())).collect();
+        p[m - 3] = (6.5, 9.0);
+        p
+    };
+    for far in [0.0, 500.0, 1000.0, 1e6] {
+        for m in [80, 100, 128] {
+            let mut d = doc(&format!("{}; {}", pl(&plate(far)), pl(&blob(m))));
+            assert_eq!(ok(&mut d, "EXT #* 1"), "+3-4 (#2 crosses #1: separate solids, not holes)", "far {far}, {m}-gon");
+        }
+    }
+}
+
+#[test]
+fn a_hole_on_a_slightly_tilted_edge_still_touches_it() {
+    // edges within rounding of each other's line touch, however slightly tilted
+    for s in [
+        "PL 0,-0.00000000005 10,0.00000000005 10,10 0,10 c; R 3,0 7,1",
+        "PL 0,-0.0000000005 10,0.0000000005 10,10 0,10 c; R 3,0 7,1",
+        "PL 0,-0.000000001 10,0.000000001 10,10 0,10 c; R 3,0 7,1",
+        "PL 0,0 10,0 10,10 0,10 c; PL 3,-0.0000000002 7,0.0000000002 7,1 3,1 c",
+        "PL 0,0 5,0.0000000001 10,0 10,10 0,10 c; R 3,0 7,1",
+        "PL 0,0 10,0 10,10 0,10 c; R 3,0 7,1",
+    ] {
+        let mut d = doc(s);
+        assert_eq!(ok(&mut d, "EXT #* 1"), "+3", "{s}");
+        assert_close(vol(&mut d, "#3"), 96.0, 1e-6);
+    }
+    // a staircase whose vertices carry 1e-13 of noise, with squares touching its steps
+    // from inside (holes) and outside (solids of their own)
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    let mut jit = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        ((seed >> 11) as f64 / (1u64 << 53) as f64 - 0.5) * 2e-13
+    };
+    let heights = [8.0, 20.0, 20.0, 33.0, 12.0, 40.0, 40.0, 25.0];
+    let mut stair = vec![(0.0, heights[0])];
+    for (i, w) in heights.windows(2).enumerate() {
+        if w[0] != w[1] {
+            stair.extend([((i + 1) as f64 * 8.0, w[0]), ((i + 1) as f64 * 8.0, w[1])]);
+        }
+    }
+    stair.push((64.0, heights[7]));
+    stair.extend((0..=64).map(|k| (64.0 - k as f64, 0.0)));
+    let noisy: Vec<(f64, f64)> = stair.iter().map(|&(x, y)| (x + jit(), y + jit())).collect();
+    let fmt = |p: &[(f64, f64)]| format!("PL {} c", p.iter().map(|(x, y)| format!("{x:?},{y:?}")).collect::<Vec<_>>().join(" "));
+    let mut s = vec![fmt(&noisy)];
+    for (i, &h) in heights.iter().enumerate() {
+        let x = i as f64 * 8.0 + 2.0;
+        s.push(format!("R {x},{} {},{h}", h - 3.0, x + 3.0));
+        s.push(format!("R {x},{h} {},{}", x + 3.0, h + 2.0));
+    }
+    let mut d = doc(&s.join("; "));
+    assert_eq!(ok(&mut d, "EXT #* 1"), "+18-26");
+}
+
+#[test]
+fn the_repeat_note_stays_short() {
+    // a plate with 40 holes each drawn twice: the note names a few and says there are others
+    let mut s = vec!["R 0,0 200,10".to_string()];
+    for k in 0..40 {
+        let x = k as f64 * 5.0 + 1.0;
+        s.push(format!("R {x},2 {},4", x + 2.0));
+        s.push(format!("R {x},2 {},4", x + 2.0));
+    }
+    let mut d = doc(&s.join("; "));
+    assert_eq!(ok(&mut d, "EXT #* 1"), "+82 (#3,5,7 and others repeat other outlines: skipped)");
+    assert_close(vol(&mut d, "#82"), 2000.0 - 40.0 * 4.0, 1e-9);
+    // a few repeats are all named
+    let mut d = doc("R 0,0 10,10; R 2,2 4,4; R 2,2 4,4; R 5,5 6,6; R 5,5 6,6");
+    assert_eq!(ok(&mut d, "EXT #* 1"), "+6 (#3,5 repeat other outlines: skipped)");
+}
+
+#[test]
+fn a_dense_patch_in_a_huge_outline_keeps_extrude_quick() {
+    let limit = if cfg!(debug_assertions) { 60.0 } else { 5.0 };
+    let timed = |s: &str, want: &str| {
+        let mut d = doc(s);
+        let t = std::time::Instant::now();
+        assert_eq!(ok(&mut d, "EXT #* 1"), want);
+        assert!(t.elapsed().as_secs_f64() < limit, "{want}: took {:?}", t.elapsed());
+    };
+    let ngon = |r: f64, n: usize, c: (f64, f64)| -> Vec<(f64, f64)> { (0..n).map(|i| (c.0 + r * (i as f64 * std::f64::consts::TAU / n as f64).cos(), c.1 + r * (i as f64 * std::f64::consts::TAU / n as f64).sin())).collect() };
+    // a 1e6 plate with 10000 teeth 0.02 apart in one corner, and 3000 tiny holes just above them
+    let mut plate = vec![(0.0, 0.0)];
+    for i in 0..10_000 {
+        let x = i as f64 * 0.02;
+        plate.extend([(x + 0.005, 0.0), (x + 0.005, 10.0), (x + 0.015, 10.0), (x + 0.015, 0.0)]);
+    }
+    plate.extend([(1e6, 0.0), (1e6, 1e6), (0.0, 1e6)]);
+    let holes: Vec<String> = (0..3000).map(|k| pl(&ngon(0.004, 4, (1.0 + (k % 100) as f64 * 1.98, 20.0 + (k / 100) as f64 * 2.3)))).collect();
+    timed(&format!("{}; {}", pl(&plate), holes.join("; ")), "+3002");
+    // a 10x10 plate with 5000 teeth down one side and two arms reaching 1e6 away, holding
+    // 3600 20-gons
+    let mut plate = vec![(0.0, 0.0), (10.0, 0.0), (1e6, 0.0), (1e6, 1.0), (10.0, 1.0), (10.0, 10.0), (5.0, 10.0), (5.0, 1e6), (4.0, 1e6), (4.0, 10.0), (0.0, 10.0)];
+    plate.extend((0..5000).map(|i| (if i % 2 == 0 { 0.01 } else { 0.0 }, 10.0 - 10.0 * (i as f64 + 0.5) / 5000.0)));
+    let holes: Vec<String> = (0..3600).map(|k| pl(&ngon(4.0 / 60.0, 20, (0.5 + 9.0 * ((k / 60) as f64 + 0.5) / 60.0, 0.5 + 9.0 * ((k % 60) as f64 + 0.5) / 60.0)))).collect();
+    timed(&format!("{}; {}", pl(&plate), holes.join("; ")), "+3602");
+}
+
+#[test]
+fn touching_outlines_far_from_the_origin_still_touch() {
+    // a triangle with a vertex on a rotated square's edge 1e8 from the origin, its
+    // edge leaving that vertex at half a degree: rounding puts the vertex 2e-9 outside
+    let mut d = doc("PL -100000000.0,30000000.0 -99999923.51578127,30000064.421768725 -99999987.93755,30000140.905987453 -100000064.42176872,30000076.484218728 c; PL -99999970.54669221,30000024.808178917 -99999947.79469189,30000044.36416219 -99999962.29514784,30000038.29565516 c");
+    assert_eq!(ok(&mut d, "EXT #* 1"), "+3");
+    // a 0.1 square 5e6 out and a 10 square 1e8 out, each with a notch hole on an
+    // edge: touching there is within the rounding of the coordinates, not of the size
+    let mut d = doc("PL 5000000.0,4000000.0 4999999.909464979,4000000.0424665743 4999999.866998404,3999999.9519315534 4999999.957533426,3999999.909464979 c; PL 4999999.981892996,4000000.008493315 4999999.963785992,4000000.01698663 4999999.951046019,3999999.989826123 4999999.969153023,3999999.9813328087 c");
+    assert_eq!(ok(&mut d, "EXT #* 1"), "+3");
+    let mut d = doc("PL 100000000.0,-100000000.0 100000009.55336489,-99999997.04479793 100000006.59816283,-99999987.49143304 99999997.04479793,-99999990.44663511 c; PL 100000001.91067298,-99999999.40895958 100000003.82134596,-99999998.81791918 100000002.93478534,-99999995.9519097 100000001.02411236,-99999996.54295012 c");
+    assert_eq!(ok(&mut d, "EXT #* 1"), "+3");
+    // two squares sharing an edge there are two solids side by side, not crossing
+    let mut d = doc("PL 100000000.0,-100000000.0 100000009.55336489,-99999997.04479793 100000006.59816283,-99999987.49143304 99999997.04479793,-99999990.44663511 c; PL 100000009.55336489,-99999997.04479793 100000019.10672978,-99999994.08959587 100000016.15152772,-99999984.53623098 100000006.59816283,-99999987.49143304 c");
+    assert_eq!(ok(&mut d, "EXT #* 1"), "+3-4");
+    // a rotated outline 1e7 out with 20 triangles on its edges, 11 of them holes
+    let mut d = doc(&["PL -9999959.734515188,3000055.373333717 -10000040.057974957,3000051.087488808 -10000056.898009518,2999995.8054568595 -10000026.593607876,2999953.5541613353 -9999956.220170757,2999964.190854768 c",
+        "PL -10000043.76636646,3000038.913676644 -10000045.043604234,3000031.556477959 -10000043.081887793,3000034.832034798 c",
+        "PL -10000051.780850772,3000012.6039338615 -10000053.168595746,3000005.351923699 -10000051.34729363,3000008.6344907177 c",
+        "PL -10000022.329468362,2999954.1986707784 -10000012.50111485,2999956.0989638623 -10000017.507228378,2999955.757080287 c",
+        "PL -9999957.995451938,3000010.25194585 -9999957.129198004,3000012.64261453 -9999957.698403938,3000014.977957883 c",
+        "PL -10000049.216554563,3000021.0219394406 -10000050.923940172,3000013.3620014857 -10000049.21099854,3000016.9302257434 c",
+        "PL -10000047.223432992,3000027.564907631 -10000047.714764182,3000024.671088573 -10000046.933519233,3000025.954849706 c",
+        "PL -9999970.746242113,3000054.78577743 -9999982.599802418,3000058.055398762 -9999994.038134117,3000053.5429843897 c",
+        "PL -10000001.857079053,2999957.2929992327 -9999992.365858419,2999956.5810526735 -9999983.509019986,2999960.0662427656 c",
+        "PL -10000035.292836089,2999965.6828833064 -10000031.862913165,2999961.3816197105 -10000033.236285852,2999963.7772533074 c",
+        "PL -10000006.041187255,3000052.9025335885 -10000015.364229996,3000056.9775093636 -10000024.200712884,3000051.9335898864 c",
+        "PL -10000054.780596571,2999992.853296929 -10000053.234986499,2999990.7469686707 -10000053.973260779,2999991.8248997065 c",
+        "PL -10000032.712482454,2999962.0852777427 -10000031.676109802,2999960.4223063085 -10000030.484847585,2999958.8704281677 c",
+        "PL -9999958.521022012,3000023.888282052 -9999957.936316337,3000031.6882449808 -9999959.119646154,3000039.4200644926 c",
+        "PL -10000051.20002476,3000014.510654545 -10000053.800861334,3000011.910508299 -10000053.91891569,3000008.554055945 c",
+        "PL -10000049.322188405,3000020.675167385 -10000050.487939449,3000018.3732135827 -10000051.016064642,3000015.87702594 c",
+        "PL -9999957.330152305,2999992.990214386 -9999959.672834441,3000018.526712152 -9999960.53615707,3000005.680043499 c",
+        "PL -9999956.890842145,2999981.591960697 -9999951.597196305,2999994.7584048943 -9999954.992301615,3000007.5899682613 c",
+        "PL -10000014.220532231,2999955.4243074846 -10000004.556304824,2999952.618723195 -9999995.837727288,2999956.0696538766 c",
+        "PL -9999958.424809938,3000021.3919827873 -9999960.644420782,3000047.81950304 -9999961.333509821,3000034.536410134 c",
+        "PL -10000047.853857111,2999983.1958313445 -10000039.861651642,2999972.0528614502 -10000041.741938686,2999979.141898171 c"].join("; "));
+    assert_eq!(ok(&mut d, "EXT #* 1"), "+22-32");
+}
+
+#[test]
+fn a_solid_expression_with_nothing_left_is_refused() {
+    let mut d = Doc::new();
+    // parts that do not meet, or a cut that takes everything, as IX and SUB refuse
+    for s in ["S box(0,0,0 1,1,1) & box(5,5,5 6,6,6)", "S box(0,0,0 1,1,1) - box(-1,-1,-1 2,2,2)", "S (box(0,0,0 1,1,1) & box(2,0,0 3,1,1)) + box(0,0,5 1,1,6) & box(0,0,0 1,1,1)"] {
+        assert!(bad(&mut d, s).contains("would be empty"), "{s}");
+    }
+    // what is left may be small, as long as it is there
+    assert_eq!(ok(&mut d, "S box(0,0,0 1,1,1) - box(5,5,5 6,6,6)"), "+1");
+    assert_eq!(ok(&mut d, "S box(0,0,0 0.001,0.001,0.001) & box(0.0005,0,0 0.002,0.001,0.001)"), "+2");
+    assert_close(vol(&mut d, "#2"), 0.0005 * 1e-6, 1e-15);
+    ok(&mut d, "S #1 + box(0,0,0 1,1,1) - #2");
+}
+
+// ------------------------------------------------- fillet, chamfer, extend
+
+fn shape(d: &Doc, sel_name: &str) -> Shape {
+    let id = d.id_by_name(sel_name).unwrap_or_else(|| panic!("no #{sel_name}"));
+    d.get(id).unwrap().shape.clone()
+}
+
+#[track_caller]
+fn assert_line(s: &Shape, a: V2, b: V2) {
+    let Shape::Line { a: p, b: q } = s else { panic!("not a line: {s:?}") };
+    assert!(p.dist(a) < 1e-9 && q.dist(b) < 1e-9, "{s:?} is not {a:?} {b:?}");
+}
+
+#[test]
+fn fillet_command_rounds_and_trims_two_lines() {
+    let mut d = doc("L -2,0 10,0 =a; L 0,-2 0,10 =b");
+    let before = io::to_rcad(&d);
+    assert_eq!(ok(&mut d, "F #a #b 2 =r"), "~1-2 +3");
+    assert_line(&shape(&d, "a"), v2(2.0, 0.0), v2(10.0, 0.0));
+    assert_line(&shape(&d, "b"), v2(0.0, 2.0), v2(0.0, 10.0));
+    let Shape::Arc { c, r, a0, a1 } = shape(&d, "r") else { panic!() };
+    assert!(c.dist(v2(2.0, 2.0)) < 1e-9 && r == 2.0 && (a0 - 180.0).abs() < 1e-9 && (a1 - 270.0).abs() < 1e-9, "{c:?} {r} {a0} {a1}");
+    // one undo step
+    let after = io::to_rcad(&d);
+    ok(&mut d, "U");
+    assert_eq!(io::to_rcad(&d), before);
+    ok(&mut d, "REDO");
+    assert_eq!(io::to_rcad(&d), after);
+    // picks choose the parts to keep; r 0 makes a sharp corner
+    let mut d = doc("L -2,0 10,0 =a; L 0,-2 0,10 =b");
+    ok(&mut d, "F #a #b 1 -1.5,0 0,5");
+    assert_line(&shape(&d, "a"), v2(-2.0, 0.0), v2(-1.0, 0.0));
+    let mut d = doc("L 0,0 8,0 =a; L 10,2 10,10 =b");
+    assert_eq!(ok(&mut d, "F #a #b 0"), "~1-2");
+    assert_line(&shape(&d, "a"), v2(0.0, 0.0), v2(10.0, 0.0));
+    assert_line(&shape(&d, "b"), v2(10.0, 0.0), v2(10.0, 10.0));
+    assert_eq!(ok(&mut d, "F #a #b 0"), "(already a sharp corner)");
+}
+
+#[test]
+fn fillet_command_with_arcs_circles_and_polylines() {
+    // a line and a circle: the circle stays whole, the arc touches both
+    let mut d = doc("L -10,0 10,0 =a; C 0,5 3 =c");
+    let circle = shape(&d, "c");
+    bad(&mut d, "F #a #c 2");
+    assert_eq!(ok(&mut d, "F #a #c 2 8,0 3,5 =r"), "~1 +3");
+    assert_eq!(shape(&d, "c"), circle);
+    let Shape::Arc { c, r, .. } = shape(&d, "r") else { panic!() };
+    assert!((c.dist(v2(0.0, 5.0)) - 5.0).abs() < 1e-9 && (c.y - 2.0).abs() < 1e-9 && r == 2.0, "{c:?}");
+    // every corner of an open polyline: runs and arcs in turn, the same length
+    let mut d = doc("PL 0,0 10,0 10,10 0,10 0,1 =u");
+    assert_eq!(ok(&mut d, "F #u 1"), "~1 +2-7");
+    let len: f64 = d.ents().map(|e| e.shape.length()).sum();
+    assert_close(len, 39.0 - 6.0 + 3.0 * std::f64::consts::PI / 2.0, 1e-9);
+    // one corner of an open polyline
+    let mut d = doc("PL 0,0 10,0 10,10 =p");
+    assert_eq!(ok(&mut d, "F #p 3 9,1"), "~1 +2-3");
+    assert_eq!(d.ents().map(|e| e.shape.kind()).collect::<Vec<_>>(), ["L", "A", "L"]);
+}
+
+#[test]
+fn chamfer_command_cuts_corners() {
+    let mut d = doc("L -2,0 10,0 =a; L 0,-2 0,10 =b");
+    assert_eq!(ok(&mut d, "CH #a #b 2 3 =k"), "~1-2 +3");
+    assert_line(&shape(&d, "a"), v2(2.0, 0.0), v2(10.0, 0.0));
+    assert_line(&shape(&d, "b"), v2(0.0, 3.0), v2(0.0, 10.0));
+    assert_line(&shape(&d, "k"), v2(2.0, 0.0), v2(0.0, 3.0));
+    // one distance, explicit picks
+    let mut d = doc("L -2,0 10,0 =a; L 0,-2 0,10 =b");
+    ok(&mut d, "CH #a #b 1 -1.5,0 0,5");
+    assert_line(&shape(&d, "a"), v2(-2.0, 0.0), v2(-1.0, 0.0));
+    assert_line(&shape(&d, "b"), v2(0.0, 1.0), v2(0.0, 10.0));
+    // polylines stay one shape
+    let mut d = doc("R 0,0 10,10 =sq");
+    assert_eq!(ok(&mut d, "CH #sq 1"), "~1");
+    assert_close(d.get(1).unwrap().shape.area().unwrap(), 98.0, 1e-9);
+    let mut d = doc("R 0,0 10,10 =sq");
+    ok(&mut d, "CH #sq 2 3 9,9");
+    assert_close(d.get(1).unwrap().shape.area().unwrap(), 97.0, 1e-9);
+    let mut d = doc("R 0,0 10,10 =sq");
+    ok(&mut d, "CH #sq 2 9,9");
+    assert_close(d.get(1).unwrap().shape.area().unwrap(), 98.0, 1e-9);
+}
+
+#[test]
+fn extend_command_reaches_the_nearest_edge() {
+    let mut d = doc("L 0,0 5,0 =a; L 10,-5 10,5; L 20,-5 20,5");
+    assert_eq!(ok(&mut d, "EX #a 4,0"), "~1");
+    assert_line(&shape(&d, "a"), v2(0.0, 0.0), v2(10.0, 0.0));
+    ok(&mut d, "EX #a 9,0");
+    assert_line(&shape(&d, "a"), v2(0.0, 0.0), v2(20.0, 0.0));
+    // hidden layers are not edges
+    let mut d = doc("L 0,0 5,0 =a; LA hid; L 10,-5 10,5; LA 0; LAOFF hid");
+    bad(&mut d, "EX #a 4,0");
+    // arcs run on round their circle
+    let mut d = doc("A 0,0 5 0 90 =a; L -10,1 -1,1");
+    ok(&mut d, "EX #a 0,5");
+    let Shape::Arc { a1, .. } = shape(&d, "a") else { panic!() };
+    assert!((a1 - (180.0 - 0.2f64.asin().to_degrees())).abs() < 1e-9, "{a1}");
+}
+
+#[test]
+fn fillet_chamfer_and_extend_refuse_cleanly() {
+    let mut d = doc("L 0,0 3,0 =a; L 0,0 0,3 =b; L 0,2 10,2 =p; T 5,5 1 \"x\" =t; C 20,20 1 =c; R 30,30 40,40 =sq");
+    for s in [
+        "F #a #b 5", "F #a #p 1", "F #a #a 1", "F #a #t 1", "F #a #b -1", "F #a #b 1 1,0", "F #a 1", "F #sq 20", "F #c 1",
+        "CH #a #b 5", "CH #a #c 1", "CH #a #b 0 1", "CH #a #b 1 2 1,0", "CH #sq 6",
+        "EX #a 1,0", "EX #c 21,20", "EX #t 5,5", "F", "CH #a", "EX #a",
+    ] {
+        bad(&mut d, s);
+    }
+    assert!(bad(&mut d, "F #a #b 5").contains("radius too large"));
+    assert!(bad(&mut d, "F #a #p 1").contains("parallel"));
+}
+
+#[test]
+fn fillet_between_far_circles_follows_the_picks() {
+    // the only arc is a half turn: the picks say which half
+    for (picks, mid) in [("0,5 20,5", v2(10.0, 5.0)), ("0,-5 20,-5", v2(10.0, -5.0))] {
+        let mut d = doc("C 0,0 5; C 20,0 5");
+        ok(&mut d, &format!("F #1 #2 5 {picks} =r"));
+        let Shape::Arc { c, r, a0, a1 } = shape(&d, "r") else { panic!() };
+        assert!(c.dist(v2(10.0, 0.0)) < 1e-9 && r == 5.0, "{c:?}");
+        let half = (a0 + 90.0).to_radians();
+        let m = c + v2(r * half.cos(), r * half.sin());
+        assert!(m.dist(mid) < 1e-9 && ((a1 - a0).rem_euclid(360.0) - 180.0).abs() < 1e-9, "{picks}: {a0} {a1}");
+    }
+}
+
+#[test]
+fn fillet_radius_errors_say_what_is_wrong() {
+    // too small to tell apart from the shapes' rounding
+    for r in ["1e-300", "1e-12"] {
+        let mut d = doc("L 0,0 10,0; L 0,0 0,10");
+        let e = bad(&mut d, &format!("F #1 #2 {r} 5,0 0,5"));
+        assert!(e.contains("radius too small") && !e.contains("too large"), "{e}");
+    }
+    ok(&mut doc("L 0,0 10,0; L 0,0 0,10"), "F #1 #2 1e-6 5,0 0,5");
+    // a polyline cut past its inner vertex is not a radius problem
+    let mut d = doc("PL 0,0 10,0 10,10 =p; L 0,5 20,5 =q");
+    let e = bad(&mut d, "F #p #q 1 10,8 15,5");
+    assert!(e.contains("inner vertex") && !e.contains("radius"), "{e}");
+}
+
+#[test]
+fn fillet_chamfer_and_extend_undo_and_name_what_they_make() {
+    // each is one undo step, and REDO puts back the same drawing
+    for (setup, s) in [
+        ("L -2,0 10,0 =a; L 0,-2 0,10 =b", "CH #a #b 1 2 =k"),
+        ("L 0,0 5,0 =a; L 10,-5 10,5", "EX #a 4,0"),
+        ("PL 0,0 10,0 10,10 0,10 =sq", "F #sq 2 =fr"),
+        ("PL 0,0 10,0 10,10 0,10 c =sq", "CH #sq 1 2"),
+        ("A 0,0 5 0 90 =a; A 10,0 5 90 180 =b", "F #a #b 1"),
+    ] {
+        let mut d = doc(setup);
+        let (before, n) = (io::to_rcad(&d), d.len());
+        ok(&mut d, s);
+        let after = io::to_rcad(&d);
+        assert_ne!(after, before, "{s}");
+        ok(&mut d, "U");
+        assert_eq!((io::to_rcad(&d), d.len()), (before, n), "{s}");
+        ok(&mut d, "REDO");
+        assert_eq!(io::to_rcad(&d), after, "{s}");
+    }
+    // the pieces of a rounded polyline are named name.1.. in path order; #sq keeps its name
+    let mut d = doc("PL 0,0 10,0 10,10 0,10 =sq");
+    assert_eq!(ok(&mut d, "F #sq 2 =fr"), "~1 +2-5");
+    assert_eq!(sel(&mut d, "#fr*"), (2..=5).collect::<Vec<u32>>());
+    assert_eq!(name_of(&d, 2).as_deref(), Some("fr.1"));
+    assert_eq!(name_of(&d, 1).as_deref(), Some("sq"));
+    assert!(matches!(shape(&d, "fr.1"), Shape::Arc { .. }));
+    // two arcs rounded into each other: the new arc touches both circles
+    let mut d = doc("A 0,0 5 0 90 =a; A 10,0 5 90 180 =b");
+    assert_eq!(ok(&mut d, "F #a #b 1 =r"), "~1-2 +3");
+    let Shape::Arc { c, r, .. } = shape(&d, "r") else { panic!() };
+    assert_close(r, 1.0, 1e-12);
+    assert_close(c.dist(v2(0.0, 0.0)), 6.0, 1e-9);
+    assert_close(c.dist(v2(10.0, 0.0)), 6.0, 1e-9);
+    // nothing to name when nothing is made, and a refused statement changes nothing
+    let mut d = doc("L 0,0 8,0 =a; L 10,2 10,10 =b; L 0,0 5,0 =c; L 10,-5 10,5");
+    assert!(bad(&mut d, "F #a #b 0 =z").contains("=name"));
+    assert!(bad(&mut d, "EX #c 4,0 =z").contains("=name"));
+    assert!(bad(&mut d, "F #a #b").contains("usage"));
+    assert!(bad(&mut d, "CH #a #b 1 2 3").contains("usage"));
+    assert!(bad(&mut d, "F #nope #b 1").contains("nope"));
+}
+
+#[test]
+fn fillet_keeps_the_picked_parts_or_refuses() {
+    // the arc that keeps x=9 and the arc's 300 degree end can't be made
+    let mut d = doc("L 0,0 10,0 =a; A 5,5 3 180 300 =b");
+    let e = bad(&mut d, "F #a #b 2 9,0 7,3");
+    assert!(e.contains("#1 and #2 can't be filleted with 2 on the picked sides"), "{e}");
+    // the arc that keeps x=1 cuts the arc at 216.87 degrees: picks past that
+    // (225 degrees, the 300 degree end) are refused, not thrown away
+    for picks in ["1,0 3,3", "1,0 6.5,2.4"] {
+        let e = bad(&mut d, &format!("F #a #b 2 {picks}"));
+        assert!(e.ends_with("#1 and #2 can't be filleted with 2 on the picked sides"), "{e}");
+    }
+    // picking the other parts makes the other arc
+    ok(&mut d, "F #a #b 2 1,0 2.1809,3.9739 =r");
+    assert_line(&shape(&d, "a"), v2(0.0, 0.0), v2(1.0, 0.0));
+    let Shape::Arc { c, .. } = shape(&d, "r") else { panic!() };
+    assert!(c.dist(v2(1.0, 2.0)) < 1e-9, "{c:?}");
+    let Shape::Arc { a0, a1, .. } = shape(&d, "b") else { panic!() };
+    assert!(a0 == 180.0 && (a1 - v2(-4.0, -3.0).ang()).abs() < 1e-9, "{a0} {a1}");
+    // a line over a circle: each arc that keeps one pick cuts the other away
+    let mut d = doc("A 0,0 5 0 270 =a; L -10,3 10,3 =b");
+    let e = bad(&mut d, "F #a #b 1 -4.6985,-1.7101 8,3");
+    assert!(e.ends_with("#1 and #2 can't be filleted with 1 on the picked sides"), "{e}");
+    ok(&mut d, "F #a #b 1 4.924,0.8682 8,3");
+    // a pick between the corner and the touching point still keeps the long part
+    let mut d = doc("L -2,0 10,0 =a; L 0,-2 0,10 =b");
+    ok(&mut d, "F #a #b 2 1,0 0,1");
+    assert_line(&shape(&d, "a"), v2(2.0, 0.0), v2(10.0, 0.0));
+    assert_line(&shape(&d, "b"), v2(0.0, 2.0), v2(0.0, 10.0));
+    // a half-turn arc runs the way the picks say
+    for (second, keep_right) in [("C 5,5 3", true), ("C 5,5 3", false), ("A 5,5 3 180 360", true), ("A 5,5 3 180 360", false)] {
+        let mut d = doc(&format!("L 0,0 10,0 =a; {second} =b"));
+        let pick = if keep_right { "9,0 5,8" } else { "1,0 5,8" };
+        ok(&mut d, &format!("F #a #b 1 {pick} =r"));
+        let Shape::Arc { c, a0, a1, .. } = shape(&d, "r") else { panic!() };
+        assert!(c.dist(v2(5.0, 1.0)) < 1e-9, "{c:?}");
+        if keep_right {
+            assert_line(&shape(&d, "a"), v2(5.0, 0.0), v2(10.0, 0.0));
+            assert!((a0 - 90.0).abs() < 1e-9 && (a1 - 270.0).abs() < 1e-9, "{second}: {a0} {a1}");
+        } else {
+            assert_line(&shape(&d, "a"), v2(0.0, 0.0), v2(5.0, 0.0));
+            assert!((a0 - 270.0).abs() < 1e-9 && (a1 - 90.0).abs() < 1e-9, "{second}: {a0} {a1}");
+        }
+    }
+}
+
+#[test]
+fn closed_outlines_stay_one_outline() {
+    // a fillet would split it into loose pieces: refused, with what to do instead
+    for (setup, s) in [("R 0,0 100,60 =plate", "F #plate 5"), ("R 0,0 100,60 =plate", "F #plate 5 99,59"), ("PL 0,0 9,0 9,9 c =plate", "F #plate 1")] {
+        let mut d = doc(setup);
+        let e = bad(&mut d, s);
+        assert!(e.contains("closed polyline") && e.contains("explode it with X"), "{e}");
+    }
+    // a chamfer keeps one closed polyline with the same name, and it extrudes
+    let mut d = doc("R 0,0 100,60 =plate");
+    assert_eq!(ok(&mut d, "CH #plate 5"), "~1");
+    let Shape::Poly { pts, closed: true } = shape(&d, "plate") else { panic!() };
+    assert_eq!(pts.len(), 8);
+    assert_eq!(ok(&mut d, "EXT #plate 10"), "+2");
+    assert_close(vol(&mut d, "#2"), (6000.0 - 4.0 * 12.5) * 10.0, 1e-6);
+    // an open polyline keeps its name on what remains of it
+    let mut d = doc("PL 0,0 10,0 10,10 =p");
+    assert_eq!(ok(&mut d, "F #p 2"), "~1 +2-3");
+    assert_eq!(d.id_by_name("p"), Some(1));
+    assert!(matches!(shape(&d, "p"), Shape::Line { .. }));
+}
+
+#[test]
+fn fillet_and_chamfer_without_picks_say_why() {
+    for (setup, s, want) in [
+        ("L 0,0 10,0; T 3,3 1 \"t\"", "F #1 #2 1", "text can't be filleted"),
+        ("L 0,0 10,0; T 3,3 1 \"t\"", "CH #1 #2 1", "text can't be chamfered"),
+        ("L 0,0 10,0; BOX 3,3 5,5 1", "CH #1 #2 1", "solids can't be chamfered"),
+        ("L 0,0 10,0; PL 0,0 0,5 5,5 c", "F #1 #2 1", "a closed polyline has no free end"),
+        ("L 0,0 10,0; DIM 0,0 5,0", "F #2 #1 1", "dimensions can't be filleted"),
+        ("L 0,0 10,0; C 5,5 3", "F #1 #2 1", "a circle needs pick points"),
+        ("L 0,0 10,0; C 5,5 3", "CH #1 #2 1", "only lines and polyline ends can be chamfered"),
+        ("C 0,0 3; T 3,3 1 \"t\"", "F #1 #2 1", "text can't be filleted"),
+    ] {
+        let mut d = doc(setup);
+        let e = bad(&mut d, s);
+        assert!(e.contains(want), "{s}: {e}");
+        if !want.contains("circle") {
+            assert!(!e.contains("circle"), "{s}: {e}");
+        }
+    }
+}
+
+#[test]
+fn edits_of_one_object_refuse_a_selection_of_several() {
+    let mut d = doc("L 0,0 10,0 =a; L 0,5 10,5 =b; L 12,-5 12,10 =c");
+    for s in ["EX #1-2 9,5", "EX #a,b 9,5", "F #1-2 2", "F #a,b 2", "F #a #b,c 1", "CH #1-2 1", "CH #a #2-3 1", "TR #1-3 11,0", "TR #* 11,0"] {
+        let e = bad(&mut d, s);
+        assert!(e.contains("select one object for each"), "{s}: {e}");
+    }
+    // one object, given any way, still works
+    ok(&mut d, "EX #b 9,5");
+    assert_line(&shape(&d, "b"), v2(0.0, 5.0), v2(12.0, 5.0));
+    ok(&mut d, "TR #c* 12,8");
+}
+
+#[test]
+fn readme_shows_the_command_language_as_help_does() {
+    let readme = std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../README.md")).unwrap();
+    let start = readme.find("## Command language\n\n```\n").expect("command language section") + "## Command language\n\n```\n".len();
+    let end = start + readme[start..].find("\n```").unwrap();
+    assert_eq!(&readme[start..end], cmd::HELP);
 }

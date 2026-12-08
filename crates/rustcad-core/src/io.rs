@@ -8,9 +8,43 @@ pub fn ext(path: &Path) -> String {
     path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase()
 }
 
+/// The formats `save` writes, by extension.
+pub const FORMATS: [&str; 6] = ["rcad", "dxf", "svg", "png", "stl", "obj"];
+
+/// The lower-case extension of a path `save` can write, or why not:
+/// "can't write .step: use .rcad .dxf .svg .png .stl .obj".
+pub fn format_of(path: &Path) -> Result<String, String> {
+    let e = ext(path);
+    if FORMATS.contains(&e.as_str()) {
+        return Ok(e);
+    }
+    let what = if e.is_empty() { "a file without extension".to_string() } else { format!(".{e}") };
+    Err(format!("can't write {what}: use .rcad .dxf .svg .png .stl .obj"))
+}
+
+/// Whether `path` names an existing file, as the OS resolves it. Only "not
+/// found" (a dangling symlink included) is `false`; any other failure, such
+/// as too many levels of symbolic links or a folder that may not be read,
+/// is an error, so a file that exists but can't be read is never taken for
+/// a new, empty drawing (whose first save would replace it).
+pub fn present(path: &Path) -> Result<bool, String> {
+    match std::fs::metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
 /// Load a .rcad or .dxf file. Returns the document and an import report.
+/// Every error starts with the file's name: "a.rcad: line 7: usage: R p1 p2".
 pub fn load(path: &Path) -> Result<(Doc, String), String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    load_unnamed(path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// `load` with errors that leave the file's name out, for replies that
+/// already show it (such as the statement echo of OPEN and IMPORT).
+pub fn load_unnamed(path: &Path) -> Result<(Doc, String), String> {
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     let text = decode(&bytes);
     let (mut doc, rep) = match ext(path).as_str() {
         "dxf" => dxf::read(&text)?,
@@ -32,16 +66,18 @@ pub fn solid_meshes(doc: &Doc) -> Vec<(String, crate::solid::Mesh)> {
         .collect()
 }
 
-/// Save by extension: .rcad (default), .dxf, .svg, .png (with the `png`
-/// feature), and the solids alone as .stl or .obj.
+/// Save by extension: .rcad, .dxf, .svg, .png (with the `png` feature), and
+/// the solids alone as .stl or .obj. Any other extension, or none, is
+/// refused (it would get a file whose contents don't match its name).
 pub fn save(doc: &Doc, path: &Path) -> Result<String, String> {
-    let bytes: Vec<u8> = match ext(path).as_str() {
+    let fmt = format_of(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let bytes: Vec<u8> = match fmt.as_str() {
         "stl" | "obj" => {
             let parts = solid_meshes(doc);
             if parts.is_empty() {
                 return Err("no visible solids to export".into());
             }
-            if ext(path) == "stl" {
+            if fmt == "stl" {
                 crate::solid::to_stl(&parts.into_iter().map(|p| p.1).collect::<Vec<_>>())
             } else {
                 crate::solid::to_obj(&parts).into_bytes()
@@ -53,7 +89,7 @@ pub fn save(doc: &Doc, path: &Path) -> Result<String, String> {
         "png" => crate::png::to_png(doc, 1600, 1200)?,
         #[cfg(not(feature = "png"))]
         "png" => return Err("PNG export not built in".into()),
-        _ => to_rcad(doc).into_bytes(),
+        _ => to_rcad(doc).into_bytes(), // "rcad", the only one left
     };
     write_atomic(path, &bytes)?;
     Ok(format!("saved {}", path.display()))
@@ -82,18 +118,30 @@ pub fn decode(bytes: &[u8]) -> String {
 ///   when allowed); a target this user may not write is refused, not replaced.
 /// - The temp file has an unpredictable name and is created exclusively, so
 ///   a file or symlink planted under that name is never written through.
+/// - A path the OS can't resolve (too many levels of symbolic links, a
+///   folder that may not be searched) is refused, so a save never replaces
+///   a file that loading the same path could not read.
+///
+/// Errors name `path` once and say what failed.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     use std::io::Write;
     let err = |e: std::io::Error| format!("{}: {e}", path.display());
-    let target = follow_links(path);
+    // what the OS (and so `load`) makes of the path; "not found" includes a
+    // dangling link, which names the file to create
+    match std::fs::metadata(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("{}; not saved", err(e))),
+        _ => {}
+    }
+    let target = follow_links(path).map_err(|e| format!("{}; not saved", err(e)))?;
     let old = match std::fs::metadata(&target) {
         Ok(m) if m.is_dir() => return Err(format!("{}: is a directory", path.display())),
         Ok(m) if !m.is_file() => return Err(format!("{}: not a regular file", path.display())),
         Ok(m) => {
             // rename only needs the directory, so check the file itself
-            let denied = match std::fs::OpenOptions::new().write(true).open(&target) {
-                Ok(_) => false,
-                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => true,
+            let probe = || std::fs::OpenOptions::new().write(true).open(&target).map(drop);
+            let denied = match may_write(probe, held, &RENAME_WAITS_MS) {
+                Ok(w) => !w,
+                Err(e) if held(&e) => return Err(format!("{}: in use by another program; not saved", path.display())),
                 Err(e) => return Err(err(e)),
             };
             if denied || m.permissions().readonly() {
@@ -104,46 +152,121 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(err(e)),
     };
-    let (tmp, mut f) = create_temp(&target, old.is_some()).map_err(err)?;
-    let res = (|| {
-        f.write_all(bytes)?;
+    // the folder the temp file and the rename need (the real file's, when
+    // `path` is a link)
+    let dir = target.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let (tmp, mut f) = create_temp(&target, old.is_some()).map_err(|e| {
+        let why = match e.kind() {
+            std::io::ErrorKind::PermissionDenied => format!("folder {} is not writable", dir.display()),
+            std::io::ErrorKind::NotFound => format!("folder {} does not exist", dir.display()),
+            _ => format!("can't create a temp file in {} ({e})", dir.display()),
+        };
+        format!("{}: {why}; not saved", path.display())
+    })?;
+    let res: Result<(), (&str, std::io::Error)> = (|| {
+        let step = |what: &'static str| move |e: std::io::Error| (what, e);
+        f.write_all(bytes).map_err(step("writing failed"))?;
         if let Some(m) = &old {
-            keep_mode(&f, m)?;
+            keep_mode(&f, m).map_err(step("can't keep the file's permissions"))?;
         }
-        f.sync_all()?;
+        f.sync_all().map_err(step("writing failed"))?;
         drop(f);
-        std::fs::rename(&tmp, &target)?;
+        retry_busy(|| std::fs::rename(&tmp, &target), busy, &RENAME_WAITS_MS).map_err(step("can't replace the file"))?;
         sync_dir(&target);
         Ok(())
     })();
     if res.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
-    res.map_err(err)
+    let unchanged = if old.is_some() { " (the old file is unchanged)" } else { "" };
+    res.map_err(|(what, e)| format!("{}: {what}: {e}; not saved{unchanged}", path.display()))
+}
+
+/// Pauses between tries of a rename that finds the target busy: about a
+/// second in all.
+const RENAME_WAITS_MS: [u64; 8] = [10, 20, 40, 80, 120, 160, 250, 320];
+
+/// Run `op`, and again after each pause in `waits_ms` while it fails with an
+/// error `busy` accepts; the last try's result is returned as it is.
+fn retry_busy(mut op: impl FnMut() -> std::io::Result<()>, busy: impl Fn(&std::io::Error) -> bool, waits_ms: &[u64]) -> std::io::Result<()> {
+    for &ms in waits_ms {
+        match op() {
+            Err(e) if busy(&e) => std::thread::sleep(std::time::Duration::from_millis(ms)),
+            r => return r,
+        }
+    }
+    op()
+}
+
+/// A file another program holds open on Windows: access denied (5), a
+/// sharing violation (32) or a lock violation (33). A viewer, a virus
+/// scanner or a search indexer that opened the target without sharing
+/// delete access blocks replacing it until it lets go. Never true
+/// elsewhere, where a rename replaces an open file.
+fn busy(e: &std::io::Error) -> bool {
+    cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33))
+}
+
+/// Whether this user may write an existing file, by trying `open` (opening
+/// it for writing): `false` when that is denied. While another program holds
+/// the file (`held`), it is tried again after each pause in `waits_ms`; still
+/// held after the last one, the error is returned, so a save never goes on
+/// to the rename (which needs only the folder's rights) with the question
+/// undecided.
+fn may_write(open: impl FnMut() -> std::io::Result<()>, held: impl Fn(&std::io::Error) -> bool, waits_ms: &[u64]) -> std::io::Result<bool> {
+    match retry_busy(open, &held, waits_ms) {
+        Ok(()) => Ok(true),
+        Err(e) if !held(&e) && e.kind() == std::io::ErrorKind::PermissionDenied => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// A file another program holds open on Windows without sharing the access
+/// asked for: a sharing violation (32) or a lock violation (33). Unlike
+/// `busy`, access denied (5) is left out: opening a file says by it that
+/// this user may not write it. Never true elsewhere.
+fn held(e: &std::io::Error) -> bool {
+    cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33))
 }
 
 /// The path a write to `path` lands in: symlinks in the last component are
 /// followed (a dangling one names the file to create). Directory components
-/// need no resolving, since the temp file and the rename share them.
-fn follow_links(path: &Path) -> std::path::PathBuf {
+/// need no resolving, since the temp file and the rename share them. Never
+/// returns a path that is still a link, so the rename can't replace one.
+/// (`write_atomic` checks first that the OS resolves `path`, which bounds
+/// the chain by the OS's own limit, at most 40.)
+fn follow_links(path: &Path) -> std::io::Result<std::path::PathBuf> {
     let mut p = path.to_path_buf();
-    for _ in 0..40 {
+    for _ in 0..64 {
         match std::fs::symlink_metadata(&p) {
-            Ok(m) if m.file_type().is_symlink() => match std::fs::read_link(&p) {
-                Ok(to) => p = p.parent().map(|d| d.join(&to)).unwrap_or(to),
-                Err(_) => break,
-            },
-            _ => break,
+            Ok(m) if m.file_type().is_symlink() => {
+                let to = std::fs::read_link(&p)?;
+                p = p.parent().map(|d| d.join(&to)).unwrap_or(to);
+            }
+            _ => return Ok(p),
         }
     }
-    p
+    Err(std::io::Error::other("too many levels of symbolic links"))
 }
 
+/// The most bytes of the target's name copied into a temp name, so that
+/// `.<name>.<pid>.<16 hex>.tmp` (at most 33 bytes more) fits in the usual
+/// 255-byte limit on a file name. The temp name only has to be unique.
+const TEMP_NAME_PART: usize = 200;
+
 /// A new, empty temp file beside `target`, named `.<name>.<pid>.<random>.tmp`
-/// and opened with O_EXCL. An existing target's data is never exposed under
-/// wider bits than the target's own (they are set before the rename).
+/// (a long name cut short) and opened with O_EXCL. An existing target's data
+/// is never exposed under wider bits than the target's own (they are set
+/// before the rename).
 fn create_temp(target: &Path, existing: bool) -> std::io::Result<(std::path::PathBuf, std::fs::File)> {
-    let name = target.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "out".into());
+    let mut name = target.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "out".into());
+    if name.len() > TEMP_NAME_PART {
+        let mut k = TEMP_NAME_PART;
+        while !name.is_char_boundary(k) {
+            k -= 1;
+        }
+        name.truncate(k);
+    }
     let mut last = None;
     for _ in 0..16 {
         let tmp = target.with_file_name(format!(".{name}.{}.{:016x}.tmp", std::process::id(), nonce()));
@@ -240,7 +363,7 @@ pub fn to_rcad(doc: &Doc) -> String {
 /// Run a .rcad script into a new document. On failure the error names the
 /// line and the kind of problem, but never repeats the file's text: OPEN and
 /// IMPORT accept any path, and a load error must not become a way to read
-/// files that are not drawings (callers add their own "! " and file name).
+/// files that are not drawings (`load` adds the file's name, callers "! ").
 pub fn from_rcad(src: &str) -> Result<Doc, String> {
     let mut d = Doc::new();
     for (line, stmt) in numbered_statements(src) {
@@ -374,6 +497,145 @@ mod tests {
     }
 
     #[test]
+    fn busy_renames_are_retried_a_bounded_number_of_times() {
+        let busy_err = || std::io::Error::from_raw_os_error(32);
+        let is_busy = |e: &std::io::Error| e.raw_os_error() == Some(32);
+        let mut calls = 0;
+        let r = retry_busy(
+            || {
+                calls += 1;
+                if calls < 3 {
+                    Err(busy_err())
+                } else {
+                    Ok(())
+                }
+            },
+            is_busy,
+            &[0, 0, 0, 0],
+        );
+        assert!(r.is_ok() && calls == 3, "succeeds once the holder lets go");
+        let mut calls = 0;
+        let r = retry_busy(
+            || {
+                calls += 1;
+                Err(busy_err())
+            },
+            is_busy,
+            &[0, 0, 0],
+        );
+        assert!(r.is_err_and(|e| e.raw_os_error() == Some(32)) && calls == 4, "gives up after the last pause");
+        let mut calls = 0;
+        let r = retry_busy(
+            || {
+                calls += 1;
+                Err(std::io::ErrorKind::NotFound.into())
+            },
+            is_busy,
+            &[0, 0, 0],
+        );
+        assert!(r.is_err() && calls == 1, "other errors are not retried");
+        assert_eq!(RENAME_WAITS_MS.iter().sum::<u64>(), 1000);
+        assert_eq!(busy(&busy_err()), cfg!(windows));
+    }
+
+    #[test]
+    fn a_held_file_gets_its_write_check_once_it_is_let_go() {
+        let held_err = || std::io::Error::from_raw_os_error(32);
+        let is_held = |e: &std::io::Error| e.raw_os_error() == Some(32);
+        let denied = || std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        // held, then denied: the answer is the denial, not "may write"
+        let mut calls = 0;
+        let r = may_write(
+            || {
+                calls += 1;
+                if calls < 3 {
+                    Err(held_err())
+                } else {
+                    Err(denied())
+                }
+            },
+            is_held,
+            &[0, 0, 0, 0],
+        );
+        assert!(matches!(r, Ok(false)) && calls == 3, "{r:?}");
+        // held, then opened: may write
+        let mut calls = 0;
+        let r = may_write(
+            || {
+                calls += 1;
+                if calls < 2 {
+                    Err(held_err())
+                } else {
+                    Ok(())
+                }
+            },
+            is_held,
+            &[0, 0, 0, 0],
+        );
+        assert!(matches!(r, Ok(true)) && calls == 2, "{r:?}");
+        // held to the end: undecided, an error, never "may write"
+        let mut calls = 0;
+        let r = may_write(
+            || {
+                calls += 1;
+                Err(held_err())
+            },
+            is_held,
+            &[0, 0, 0],
+        );
+        assert!(r.is_err_and(|e| is_held(&e)) && calls == 4);
+        assert!(matches!(may_write(|| Err(denied()), is_held, &[0]), Ok(false)));
+        assert!(!held(&std::io::Error::from_raw_os_error(5)), "access denied is an answer, not a holder");
+        assert_eq!(held(&held_err()), cfg!(windows));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_held_file_this_user_may_not_write_is_not_replaced() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let p = std::env::temp_dir().join(format!("rustcad-io-held-denied-{}.rcad", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        std::fs::write(&p, b"old").unwrap();
+        // the file's ACL denies writing it (no read-only attribute); the
+        // folder still lets this user create and delete
+        let icacls = |args: &[&str]| std::process::Command::new("icacls").arg(&p).args(args).output().unwrap();
+        let o = icacls(&["/deny", "*S-1-1-0:(W)"]);
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stdout));
+        // and a viewer holds it open, sharing reads only
+        let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&p).unwrap();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            drop(held);
+        });
+        let r = write_atomic(&p, b"new");
+        t.join().unwrap();
+        let after = std::fs::read(&p).unwrap();
+        icacls(&["/reset"]);
+        let _ = std::fs::remove_file(&p);
+        assert!(r.is_err(), "saved over a file this user may not write");
+        assert_eq!(after, b"old");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn saves_over_a_file_another_program_holds_for_a_moment() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let p = std::env::temp_dir().join(format!("rustcad-io-held-{}.rcad", std::process::id()));
+        std::fs::write(&p, b"old").unwrap();
+        // reading shared, writing and deleting not, as some viewers and scanners open files
+        let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&p).unwrap();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            drop(held);
+        });
+        let r = write_atomic(&p, b"new");
+        t.join().unwrap();
+        r.unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"new");
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
     fn temp_names_are_unpredictable() {
         let a: std::collections::HashSet<u64> = (0..1000).map(|_| nonce()).collect();
         assert_eq!(a.len(), 1000);
@@ -385,6 +647,12 @@ mod tests {
         assert_ne!(p1, p2);
         let n = p1.file_name().unwrap().to_string_lossy().to_string();
         assert!(n.starts_with(&format!(".d.rcad.{}.", std::process::id())) && n.ends_with(".tmp"), "{n}");
+        // a name at the 255-byte limit still gets a temp name within it,
+        // cut on a character boundary
+        let long = dir.join(format!("{}.rcad", "é".repeat(125)));
+        let (p3, _f3) = create_temp(&long, false).unwrap();
+        let n = p3.file_name().unwrap().to_string_lossy().to_string();
+        assert!(n.len() <= 255 && n.starts_with(".éé") && n.ends_with(".tmp"), "{} {n}", n.len());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

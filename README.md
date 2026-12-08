@@ -58,6 +58,19 @@ rustcad part.rcad -o part.png --view four --dims   # dimensioned 4-view sheet
 rustcad part.rcad -o part.stl            # mesh for a slicer
 ```
 
+## Examples
+
+Small commented drawings in [`examples/`](examples), each a step-by-step
+tutorial that names its parts. Run one with `rustcad examples/flange.rcad -o flange.png`
+(or `-f` to see each statement's reply). Saving one back rewrites it without its comments.
+
+- `bracket.rcad`: L-shaped plate with holes, a slot, centre marks and dimensions on layers.
+- `flange.rcad`: 3D pipe flange with a hub, a bore and a polar array of bolt holes.
+- `floorplan.rcad`: two-room plan with offset walls, door swings, furniture, labels and dimensions.
+- `grille.rcad`: round speaker grille with a rectangular array of holes, extruded in one step.
+- `shaft.rcad`: stepped shaft built from cylinder unions with a keyway, and the same part as one expression.
+- `sheetmetal.rcad`: sheet-metal blank with an offset cut line, a fold line, relief holes and a 3D check.
+
 ## MCP server (Claude and other agents)
 
 ```bash
@@ -71,7 +84,7 @@ server instructions, and on demand through `inspect`):
 |---|---|
 | `eval {cmds}` | run statements; each is one undo step; stops at the first error. Replies like `+3 ~1 -2` or `! error` |
 | `tx {cmds, dry?}` | all-or-nothing: every statement applies as one undo step, or none does; `dry` checks without applying |
-| `inspect {q?, view?, dims?, w?, h?}` | read-only queries (`LS`, `BB`, `AREA`, `HELP`…) and/or a rendered PNG: `plan`, `iso`, or `four` views (top, front, right, iso), optionally dimensioned |
+| `inspect {q?, view?, dims?, w?, h?}` | read-only queries (`LS`, `BB`, `AREA`, `HELP`…) and/or a rendered PNG: `plan`, `iso`, or `four` views (top, front, right, iso). `dims` adds overall dimensions, except on iso views and on a plan that has its own `DIM`s, which shows just those. Image sides are 64..2048 px; a larger request is scaled down, keeping the shape |
 | `export {path, …}` | write `.rcad .dxf .svg .png .stl .obj` |
 
 Every change autosaves to the drawing file, so an open `rustcad-gui` window
@@ -80,14 +93,14 @@ call. Name objects (`BOX 0,0 100,60 20 =plate`) and address them as
 `#plate`: names are saved in the file and survive reloads, ids may not.
 
 Cost, measured (tokens ≈ bytes/4): the tool list plus instructions are about
-1,100 tokens once per session (a little more for long drawing paths, which the
+1,200 tokens once per session (a little more for long drawing paths, which the
 instructions name). Building a plate with four holes, a bored boss, a
 rib and two dimensions, then exporting an STL, took 13 calls: about 260 tokens
 of requests and 150 tokens of replies. An 800×600 four-view image is about
 640 vision tokens, so images are opt-in. The server works in the drawing's folder, so relative paths in `export`,
 `SAVE`, `EXPORT` and `IMPORT` land next to the drawing, and replies name the
-absolute file written. Tool arguments of the wrong type are refused, never
-guessed. The server only serves `.rcad` files
+absolute file written. Tool arguments of the wrong type, and keys a tool does not
+take, are refused, never guessed. The server only serves `.rcad` files
 (other formats would lose solids and names on autosave) and refuses `OPEN`
 inside `eval`, which would replace the served drawing; use `IMPORT`.
 
@@ -118,17 +131,19 @@ Points: x,y | @dx,dy (rel. last pt) | r<deg | @r<deg | @ (last). Numbers accept 
 Select s: #3 | #3-7 | #2,5,9 | #* | #$ last created | #@layer | #@"my layer" | #name | #bed* | #:S (kind: L C A PL T H DIM S)
 Name: end any creating command with =name (several: name.1 name.2..) | N s name | N s - (clear)
 Draw: L p p.. | PL p p.. [c] | C p r|p | A c r a0 a1 (deg, CCW) | A3 p p p | R p p | PG c r n [rot]
-      T p h "text" [rot] | H p p p.. [/ p p p..] (fill; inner loops are holes) | DIM p p [off] [h] | AD s [off] (overall dims). Dim h: last dim's, else size/36
+      T p h "text" [rot] | H p p p.. [/ p p p..] (fill; inner loops are holes) | DIM p p [off] [h] | AD s [off] (overall dims of the geometry). Dim h: last dim's, else size/36
 3D:   BOX p p h [z0] | CYL c r h [z0] | SPH c r [z] | EXT s h [z0] [each|one] (closed 2D; nested = holes; each: a solid per shape; one: all loops even-odd) | S expr
-      UN s.. (union into first) | SUB s tools.. | IX s.. (intersect; up to 10000 terms) | MZ s dz | RX s deg [y,z] | RY s deg [x,z]
-      expr: box(x,y,z x,y,z) cyl(x,y,z r h [n]) sph(x,y,z r [n]) ext(z0 h x,y x,y x,y [/ ..]) #id; + - & ( ); t | mv(dx,dy,dz) rz(deg [x,y]) rx(..) ry(..) sc(f): | binds one term, so (a - b) | mv(..)
+      UN s.. (union into first) | SUB s tools.. | IX s.. (intersect) | MZ s dz | RX s deg [y,z] | RY s deg [x,z]
+      expr: box(x,y,z x,y,z) cyl(x,y,z r h [n]) sph(x,y,z r [n]) ext(z0 h x,y x,y x,y [/ ..]) #id; + - & ( ) (max 10000 terms); t | mv(dx,dy,dz) rz(deg [x,y]) rx(..) ry(..) sc(f [x,y,z]) xf(12 nums: 3x4 matrix by rows): | binds one term, so (a - b) | mv(..)
 Edit: M s v|p p | CP s v|p p [n] | RO s c deg | SC s c f | MI s p p [m] (m: move) | E s..
       O s d [side_p] (+d outward/left) | TR #id pick_p | X s.. (explode) | AR s nx ny dx dy | PA s c n [deg] | CL s.. layer
+      F #a #b r [pa pb] | F #pl r [p] (fillet; open pl; pa pb: on the parts kept; p: one corner, else all; r 0: sharp)
+      CH: as F on lines and polyline ends (CH #pl: any polyline), d [d2] for r (chamfer) | EX #id pick_p (extend that end)
 Layer: LA [name [aci]] (create/set current, list) | LAON name | LAOFF name
 Color: CO aci|0 (for new objects; 0 = by layer) | CO s aci|0 (recolour)
-Query: LS [s..] | BB [s..] (solids: z too) | INFO | D p p | AREA s.. (solids: volume, surface) | ID p | INT s..
+Query: LS [s..] (long cut; LS! s full) | BB [s..] (solids: z too) | INFO | D p p | AREA s.. (solids: volume, surface) | ID p | INT s..
 Other: U [n] | REDO [n] | NEW | OPEN f (not MCP) | SAVE [f] | EXPORT f.dxf|.svg|.png|.stl|.obj | IMPORT f.rcad|.dxf (merge)
-Reply: +ids created  ~ids changed  -ids erased  ! error
+Reply: +ids created  ~ids changed  -ids erased  ! error  (..) note
 ```
 
 Solid expressions: `|` applies a transform to the one term before it, so move a
@@ -174,7 +189,7 @@ at start) let a script drive the app and capture the window.
 
 ## Not yet
 
-Fillets and chamfers (2D and 3D), extend, block editing, pattern hatches and
+Fillets and chamfers on solids, block editing, pattern hatches and
 linetypes, editable splines (DXF splines import as fine polylines), binary DXF,
 native DWG, STEP export. Solids are polygonal (cylinders 48 sides, spheres 32
 by default) and DXF export writes them as 3DFACE meshes that come back only as
